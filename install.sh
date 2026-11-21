@@ -12,6 +12,12 @@
 #   ./install.sh --coqui      a second env, "xtts028", on the coqui-tts fork
 #                             (0.28) instead of TTS 0.22.0; the "xtts" env and
 #                             its launcher are left as they are
+#   ./install.sh --launcher-only [--coqui]
+#                             only (re)make the launcher of an env already
+#                             installed: nothing is downloaded
+#
+# The launcher starts the code of THIS folder: after a git pull here, it runs
+# the new version, nothing to reinstall.
 #
 # It is safe to run twice: an existing environment is reused, not rebuilt.
 
@@ -21,6 +27,7 @@ ENV_NAME=""
 TORCH_INDEX="https://download.pytorch.org/whl/cu121"
 MAKE_ICON=1
 COQUI=0
+LAUNCHER_ONLY=0
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 while [ $# -gt 0 ]; do
@@ -29,7 +36,8 @@ while [ $# -gt 0 ]; do
         --cpu)     TORCH_INDEX=""; shift ;;
         --no-icon) MAKE_ICON=0; shift ;;
         --coqui)   COQUI=1; shift ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        --launcher-only) LAUNCHER_ONLY=1; shift ;;
+        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
         *)         echo "Unknown option: $1"; exit 1 ;;
     esac
 done
@@ -44,7 +52,7 @@ if [ "$COQUI" -eq 1 ]; then
     # multilingual--multi-dataset--xtts_v2 when its download fails, and by
     # default that is where TTS 0.22 keeps its copy of the model.
     TTS_HOME_DIR="$HOME/.local/share/tts-coqui"
-    CHECK_MODULES="numpy scipy librosa soundfile torch TTS transformers parselmouth speechbrain sklearn spacy six"
+    CHECK_MODULES="numpy scipy librosa soundfile torch TTS transformers parselmouth speechbrain sklearn torchcrepe spacy six"
 else
     ENV_NAME="${ENV_NAME:-xtts}"
     PYTHON_VERSION="3.10"
@@ -52,7 +60,7 @@ else
     LAUNCHER="xtts-studio"
     APP_NAME="XTTS Voice Studio"
     TTS_HOME_DIR=""
-    CHECK_MODULES="numpy scipy librosa soundfile torch TTS transformers parselmouth speechbrain sklearn"
+    CHECK_MODULES="numpy scipy librosa soundfile torch TTS transformers parselmouth speechbrain sklearn torchcrepe"
 fi
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -70,6 +78,13 @@ fi
 source "$(conda info --base)/etc/profile.d/conda.sh"
 echo "    $(conda --version), base at $(conda info --base)"
 
+# ── --launcher-only: the environment is already there ───────────────────────
+if [ "$LAUNCHER_ONLY" -eq 1 ]; then
+    conda env list | awk '{print $1}' | grep -qx "$ENV_NAME" \
+        || die "environment '$ENV_NAME' not found: install it first (./install.sh$([ "$COQUI" -eq 1 ] && echo ' --coqui'))"
+    say "Environment '$ENV_NAME' found — only the launcher is (re)made"
+    MAKE_ICON=1
+else
 # ── environment ──────────────────────────────────────────────────────────────
 if conda env list | awk '{print $1}' | grep -qx "$ENV_NAME"; then
     say "Environment '$ENV_NAME' already exists — reusing it"
@@ -159,6 +174,7 @@ try:
 except Exception:
     print("    pygame missing — export works, preview does not")
 PY
+fi  # end of the install steps skipped by --launcher-only
 
 # ── launcher ─────────────────────────────────────────────────────────────────
 if [ "$MAKE_ICON" -eq 1 ]; then
@@ -202,6 +218,7 @@ EOF
         fi
     done
     echo "    menu entry: $DESKTOP"
+    echo "    starts:     the code of $HERE, in env $ENV_NAME"
     echo "    command:    $LAUNCHER  (if ~/.local/bin is on your PATH)"
 fi
 

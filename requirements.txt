@@ -49,6 +49,9 @@ encodec==0.1.1
 # speechbrain 1.1 requires torch >= 2.7.1 and would upgrade it.
 speechbrain>=1.0,<1.1
 demucs>=4.0
+# F0 on the GPU for the voice separator ([Vox], --device cuda) and the
+# analyser. Without it both fall back to pyin on the CPU, many times slower.
+torchcrepe>=0.0.23,<0.1
 
 # ── Interface and plots ──────────────────────────────────────────────────────
 # matplotlib 3.10 removed FigureCanvas.tostring_rgb, which older training code
@@ -63,7 +66,6 @@ pygame>=2.5
 # noisereduce   — one of the dereverberation methods; install if you use it
 # nara-wpe      — WPE dereverberation
 # deepfilternet — DeepFilterNet denoising (needs git at install time)
-# torchcrepe    — GPU F0 extraction for the voice separator
 
 # ── Not installable with pip ─────────────────────────────────────────────────
 # ffmpeg      — MP3/FLAC/OGG output, video extraction.  apt install ffmpeg

@@ -11,6 +11,39 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.10.10 — 2026-11-21 — launchers, torchcrepe in both environments
+
+Seen on optiplex: in the new `xtts028` environment, [Vox] with
+`--device cuda` printed "torchcrepe non disponible, fallback pyin" once per
+segment and ran pyin on the CPU. torchcrepe was listed as optional in
+`requirements.txt`, so neither installer put it in; the `xtts` environment had
+it from a hand install. The same machine had a launcher for `xtts028` and none
+for `xtts`, with no way to make one short of a full `install.sh` run.
+
+### Added
+
+- `install.sh --launcher-only [--coqui]`: checks that the environment exists,
+  then only writes `~/.local/bin/xtts-studio[-coqui]` and its menu and desktop
+  entries, pointed at the folder the script is in. No conda create, no pip.
+  The installer now also prints which folder and environment a launcher
+  starts.
+- README, [Launchers](README.md#launchers): what each launcher starts, that a
+  `git pull` is enough to update it, and a command that shows the folder,
+  version and lag behind GitHub of each launcher.
+
+### Fixed
+
+- `torchcrepe>=0.0.23,<0.1` in both requirement files and in the installer's
+  import check. On a fresh coqui-tts environment pip adds only torchcrepe
+  0.0.24 and resampy 0.4.3; torch stays at 2.5.1.
+- `extract_voices.py`: without torchcrepe, the fallback to pyin is reported
+  once per run, in English, with the pip command.
+
+### Tests
+
+- `test_31010_launchers.py` (9 tests). Full suite: 659 tests, OK in both
+  environments (TTS 0.22.0 and coqui-tts 0.28).
+
 ## 3.10.9 — 2026-11-19 — no dependency may upgrade torch
 
 Seen on the first `install.sh --coqui`: the environment did not import, with

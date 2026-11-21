@@ -510,16 +510,23 @@ def _f0_pyin(seg, sr):
     return f0, voiced, vr, hop
 
 
+_CREPE_WARNED = False
+
+
 def _f0_crepe(seg, sr, device='cuda'):
     """
     Estimation F0 GPU via torchcrepe.
     pip install torchcrepe
     Retourne (f0, voiced, voiced_ratio, hop).
     """
+    global _CREPE_WARNED
     try:
         import torchcrepe, torch
     except ImportError:
-        print("[!] torchcrepe non disponible, fallback pyin")
+        if not _CREPE_WARNED:      # once, not once per segment (3.10.10)
+            _CREPE_WARNED = True
+            print("[!] torchcrepe not installed: F0 with pyin on the CPU, much slower "
+                  "(pip install torchcrepe)", flush=True)
         return _f0_pyin(seg, sr)
 
     # torchcrepe attend du 16 kHz

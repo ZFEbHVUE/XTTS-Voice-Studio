@@ -31,6 +31,13 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.10.10 — launchers, and torchcrepe in both environments.**
+`install.sh --launcher-only [--coqui]` makes a launcher for an environment
+already installed; [Launchers](#launchers) says what each one starts and how
+to check its version. torchcrepe, which gives the voice separator its F0 on
+the GPU, was optional and missing from a fresh `xtts028`: it is now a
+dependency, and its absence is reported once instead of once per segment.
+
 **3.10.9 — torch stays at 2.5.1.** speechbrain 1.1 requires torch >= 2.7.1 and
 made pip upgrade it, which broke the coqui-tts environment on its first
 install. Both requirement files now hold torch and keep speechbrain below 1.1.
@@ -408,6 +415,44 @@ Running it twice is safe: an existing environment is reused, not rebuilt.
 It does NOT install conda itself, nor the system packages — those need `sudo`,
 and it tells you the exact `apt` line instead of asking for your password.
 
+### Launchers
+
+| Launcher (menu and desktop) | Command | Environment |
+|---|---|---|
+| XTTS Voice Studio | `~/.local/bin/xtts-studio` | `xtts` (TTS 0.22.0) |
+| XTTS Voice Studio (coqui-tts) | `~/.local/bin/xtts-studio-coqui` | `xtts028` (coqui-tts 0.28) |
+
+A launcher holds no version. It activates its environment, goes into the
+folder `install.sh` was run from, and starts `Python_Scripting/xtts_studio.py`
+there: after a `git pull` in that folder it runs the new code, nothing to
+reinstall. Running `install.sh` from another copy of the project points the
+launcher at that copy.
+
+To make a missing launcher, or point one at this folder, without reinstalling
+anything:
+
+```bash
+./install.sh --launcher-only            # xtts-studio        -> env xtts
+./install.sh --launcher-only --coqui    # xtts-studio-coqui  -> env xtts028
+```
+
+Which folder and which version a launcher starts:
+
+```bash
+for b in ~/.local/bin/xtts-studio ~/.local/bin/xtts-studio-coqui; do
+  [ -f "$b" ] || continue
+  d=$(sed -n 's/^cd "\(.*\)"$/\1/p' "$b"); e=$(sed -n 's/^conda activate "\(.*\)"$/\1/p' "$b")
+  echo "== $(basename "$b"): folder $d, env $e"
+  grep -m1 '^## ' "$d/CHANGELOG.md" 2>/dev/null || echo "   no CHANGELOG.md"
+  git -C "$d" fetch -q origin 2>/dev/null
+  git -C "$d" log -1 --format='   commit %h %s' 2>/dev/null || echo "   not a git repository"
+  n=$(git -C "$d" rev-list --count HEAD..origin/main 2>/dev/null) && echo "   $n commit(s) behind GitHub"
+done
+```
+
+The `##` line is the version of the files; `0 commit(s) behind` means the
+folder has everything on GitHub.
+
 ### Requirements
 
 - Python 3.10+
@@ -613,7 +658,7 @@ XTTS-Voice-Studio/
 ├── Output_Song_files/                      # Generated meditation WAVs
 ├── requirements.txt                        # TTS 0.22.0 environment ("xtts")
 ├── requirements-coqui-tts.txt              # coqui-tts 0.28 environment ("xtts028")
-├── install.sh                              # Both (--coqui for the second)
+├── install.sh                              # Both (--coqui for the second; --launcher-only)
 ├── README.md
 ├── FIDELITY.md
 └── CHANGELOG.md
