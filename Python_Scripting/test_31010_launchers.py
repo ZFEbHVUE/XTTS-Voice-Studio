@@ -116,7 +116,7 @@ class TorchcrepeTests(unittest.TestCase):
     def test_in_both_requirement_files(self):
         for name in self.FILES:
             with self.subTest(file=name):
-                self.assertEqual(requirements(name).get('torchcrepe'), '>=0.0.23,<0.1')
+                self.assertEqual(requirements(name).get('torchcrepe'), '>=0.0.22,<0.1')
 
     def test_checked_by_both_installs(self):
         script = (ROOT / 'install.sh').read_text(encoding='utf-8')

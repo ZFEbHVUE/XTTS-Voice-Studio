@@ -11,6 +11,18 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.10.11 — 2026-11-21 — torchcrepe 0.0.22 accepted
+
+3.10.10 asked for torchcrepe >= 0.0.23. In the `xtts` environment of optiplex,
+`pip install` replaced 0.0.22 with 0.0.24 and broke the requirement of the
+`rvc` package (0.3.5), which wants torchcrepe < 0.0.23. Version 0.0.22 has the
+same `predict` arguments (`return_periodicity`, `batch_size`, `device`) and
+was the one in use before.
+
+### Fixed
+
+- `torchcrepe>=0.0.22,<0.1` in both requirement files.
+
 ## 3.10.10 — 2026-11-21 — launchers, torchcrepe in both environments
 
 Seen on optiplex: in the new `xtts028` environment, [Vox] with

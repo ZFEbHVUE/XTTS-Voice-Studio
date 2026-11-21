@@ -31,6 +31,8 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.10.11 — torchcrepe 0.0.22 accepted**, the version the `rvc` package needs.
+
 **3.10.10 — launchers, and torchcrepe in both environments.**
 `install.sh --launcher-only [--coqui]` makes a launcher for an environment
 already installed; [Launchers](#launchers) says what each one starts and how

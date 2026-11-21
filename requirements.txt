@@ -51,7 +51,9 @@ speechbrain>=1.0,<1.1
 demucs>=4.0
 # F0 on the GPU for the voice separator ([Vox], --device cuda) and the
 # analyser. Without it both fall back to pyin on the CPU, many times slower.
-torchcrepe>=0.0.23,<0.1
+# 0.0.22 accepted: the rvc package (0.3.5) requires torchcrepe < 0.0.23, and
+# the API used here is the same.
+torchcrepe>=0.0.22,<0.1
 
 # ── Interface and plots ──────────────────────────────────────────────────────
 # matplotlib 3.10 removed FigureCanvas.tostring_rgb, which older training code
