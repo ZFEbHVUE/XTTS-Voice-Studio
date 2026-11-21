@@ -236,7 +236,7 @@ def assemble(y, sr, regions, labels, silence='auto', minimum=0., fade_ms=5.):
     return output if silence == 'auto' else np.concatenate(output)
 
 
-def write_report(path, regions, method, references=None):
+def write_report(path, regions, method, references=None, extra=None):
     counts = {}
     for label in sorted({region.label for region in regions}):
         intervals=sorted((r.start,r.end) for r in regions if r.label==label)
@@ -250,6 +250,8 @@ def write_report(path, regions, method, references=None):
     body = dict(method=method, references=references or {}, durations=counts,
                 note='Pitch labels and matching thresholds are heuristics, not calibrated confidence. Overlap is only detected by diarization, not by pitch range.',
                 regions=[asdict(r) for r in regions])
+    if extra:
+        body.update(extra)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, 'w', encoding='utf-8') as handle:
         json.dump(body, handle, ensure_ascii=False, indent=2, allow_nan=False)

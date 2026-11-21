@@ -31,6 +31,12 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.11.0 — Who speaks? and keep one voice.** [Vox] finds the voices of a
+recording and writes a sample of each; choose one by ear and Separate keeps
+its whole phrases, with a threshold calibrated on the recording and doubt sent
+to `_review.wav`. Pitch no longer decides who speaks. See
+[Who speaks?](#who-speaks--keep-one-voice-whole-phrases-3110).
+
 **3.10.11 — torchcrepe 0.0.22 accepted**, the version the `rvc` package needs.
 
 **3.10.10 — launchers, and torchcrepe in both environments.**
@@ -635,6 +641,7 @@ XTTS-Voice-Studio/
 │   ├── voice_presets.py                    # Voice preset library (Voice_Presets/)
 │   ├── extract_voices.py                   # Voice separation: pitch, ECAPA references, SepFormer, pyannote
 │   ├── voice_routing.py                    # Speaker routing, review output, JSON report
+│   ├── speaker_select.py                   # Who speaks? voices, samples, one voice by whole phrases
 │   ├── audio_checks.py                     # Shared audio input checks
 │   ├── text_alignment.py                   # Ordered word matching for ASR diagnostics
 │   ├── prepare_rvc_dataset.py              # Build an RVC training dataset (10+ min utterances)
@@ -877,6 +884,56 @@ Separates vocal stems from mixed audio or video sources.
   (dulls timbre, hurts cloning identity; never stack denoisers)
 - Pitch-preserving tempo via rubberband (R3 `--fine` engine when rubberband≥3
   is installed; loud warning if only the metallic librosa fallback is available)
+
+#### Who speaks? — keep one voice, whole phrases (3.11.0)
+
+For a cloning reference, the best way to take one person out of an interview,
+a show or a conversation. No pitch threshold, no solo example to find first.
+
+1. **[?] Who speaks?** (`--speakers`) finds the voices and writes a sample of
+   each, `speaker_1.wav`, `speaker_2.wav`… (about 10 s of its most typical
+   phrases), with `speakers.json`, in `<source name>_speakers/` next to the
+   output (next to the source when there is no output yet). The console and the
+   **Voice to keep** list show each voice's speech time and median F0; voice 1
+   is the one that speaks most. Listen with **> Play**.
+2. Choose the voice. When two samples are the same person (one speaker can be
+   split by a change of microphone or tone), choose both: `1,3`.
+3. **> Separate** (`--speaker 1`) keeps that voice. The output holds only its
+   phrases; `_review.wav` gets the doubtful ones; the other voices are dropped.
+   `_separation.json` gives every phrase, its score and the reason.
+
+How it decides:
+
+- A **phrase** is speech between two pauses (`Min silence`); a run longer than
+  8 s is cut at its quietest 20 ms. A phrase is kept whole or not at all: no
+  word is cut, which pitch routing could not promise.
+- Voices are found on ECAPA embeddings of **2 s windows**, not of phrases: in a
+  quick exchange one phrase often holds both people. The windows are cut in two
+  (2-means) as long as the two sides are clearly different voices: mean cosine
+  within the sides minus mean cosine across them, from different phrases only,
+  at least 0.12. One speaker therefore stays one voice, and the number of
+  voices needs no setting. Measured on real speech with an ECAPA-TDNN: about
+  0.02 for one speaker cut in two, 0.20 to 0.60 for two different people.
+- A phrase is kept when (a) it is nearest to the chosen voice, (b) none of its
+  1 s windows (every 0.25 s) sounds more like another voice, (c) its cosine to
+  the chosen voice clears a **threshold calibrated on this recording**, midway
+  between the 10th percentile of the chosen voice's phrases and the 90th of the
+  others' (at the 90th of the others when the two overlap, so that doubt goes
+  to review), and (d) it beats the second voice by `Margin` (0.08). Phrases
+  under 1 s are too short to identify and go to review.
+- It routes phrases; it does not unmix. Where two people speak at the same
+  time, their phrase goes to review at best, and may be kept when one voice
+  dominates every window. For cloning, keep the passages where the person
+  speaks alone.
+
+The voice numbers belong to the `speakers.json` they come from. A profile made
+on another recording works too (the console says so): that is how the voice
+found in one interview is taken from the next one.
+
+```bash
+python extract_voices.py show.mp4 out/her.wav --speakers --device cuda
+python extract_voices.py show.mp4 out/her.wav --speaker 2 --device cuda
+```
 
 #### Age shift
 

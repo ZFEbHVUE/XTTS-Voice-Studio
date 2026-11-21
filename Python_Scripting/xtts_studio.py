@@ -3141,6 +3141,57 @@ def tab_extract(nb):
     v_female_ref.trace_add('write', choose_reference_matching)
     v_male_ref.trace_add('write', choose_reference_matching)
 
+    # rows 20-21 : Who speaks? -> one voice, whole phrases (3.11.0)
+    v_speaker = tk.StringVar(value='')
+    v_profile = tk.StringVar(value='')
+    tk.Label(f, text="Voice to keep", anchor='w', width=20).grid(row=20, column=0, sticky='w', padx=6, pady=3)
+    frm_voice = tk.Frame(f)
+    frm_voice.grid(row=20, column=1, sticky='w', padx=4)
+    cb_speaker = ttk.Combobox(frm_voice, textvariable=v_speaker, width=34, values=[])
+    cb_speaker.pack(side='left')
+
+    def _speaker_numbers():
+        return ','.join(re.findall(r'\d+', v_speaker.get().split('(')[0]))
+
+    def play_speaker():
+        numbers = _speaker_numbers().split(',')
+        if not numbers[0] or not v_profile.get():
+            log(console, "[INFO] Run Who speaks? first, then choose a voice."); return
+        play_toggle(os.path.join(os.path.dirname(v_profile.get()), f'speaker_{numbers[0]}.wav'),
+                    btn_play_speaker)
+    btn_play_speaker = tk.Button(frm_voice, text="> Play", command=play_speaker,
+                                 bg='#1a6b9e', fg='white')
+    btn_play_speaker.pack(side='left', padx=4)
+    tk.Label(f, text="Who speaks? finds the voices and writes a sample of each. Choose one (1,3 when two\n"
+                     "samples are the same person): Separate then keeps its whole phrases, doubt goes to\n"
+                     "_review.wav. Empty: Keep / F0 / references as above.",
+             fg='grey', justify='left', anchor='w').grid(row=21, column=0, columnspan=3, sticky='w', padx=6, pady=4)
+
+    def _forget_voices(*_):
+        v_speaker.set(''); v_profile.set(''); cb_speaker['values'] = []
+    v_input.trace_add('write', _forget_voices)
+
+    def _on_speakers_line(text):
+        text = text.strip()
+        if not text.startswith('SPEAKERS_JSON='):
+            return
+        path = text.split('=', 1)[1]
+        try:
+            with open(path, encoding='utf-8') as handle:
+                voices = json.load(handle)['speakers']
+        except (OSError, ValueError, KeyError) as exc:
+            log(console, f"[ERR] {path}: {exc}"); return
+        v_profile.set(path)
+        values = []
+        for voice in voices:
+            seconds = int(round(voice['seconds']))
+            length = f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+            f0 = f", {voice['median_f0']:.0f} Hz" if voice.get('median_f0') else ''
+            values.append(f"{voice['number']}  ({length}{f0}{', minor' if voice.get('minor') else ''})")
+        cb_speaker['values'] = values
+        v_speaker.set('')
+        log(console, "[*] Listen to each voice with > Play, then choose the one to keep.")
+
     # console
     console = add_console(foot, 0)
 
@@ -3188,6 +3239,19 @@ def tab_extract(nb):
     def lancer(btn, stop_btn=None):
         if not v_input.get() or not v_output.get():
             log(console, "[ERR] Source and output required."); return
+        if v_speaker.get().strip():
+            numbers = _speaker_numbers()
+            if not numbers:
+                log(console, "[ERR] Voice to keep: a number from Who speaks?, like 2 or 1,3."); return
+            if v_female_ref.get().strip() or v_male_ref.get().strip():
+                log(console, "[ERR] Choose either a voice from Who speaks? or solo references, not both."); return
+            if v_method.get() in ('sepformer', 'pyannote'):
+                log(console, "[ERR] A voice from Who speaks? is kept with ECAPA: set Method to f0 or ecapa."); return
+            cmd = _build_cmd(with_output=True) + ['--speaker', numbers]
+            if v_profile.get():
+                cmd += ['--profile', v_profile.get()]
+            run_cmd(cmd, console, btn, stop_btn)
+            return
         if v_keep.get() == 'overlap' and v_method.get() != 'pyannote' and not v_split.get():
             log(console, "[ERR] Use pyannote for overlap intervals. SepFormer extracts sources; choose female/male or Split."); return
         cmd = _build_cmd(with_output=True)
@@ -3203,9 +3267,24 @@ def tab_extract(nb):
         cmd = _build_cmd(with_output=False) + ['--analyze']
         run_cmd(cmd, console, btn, stop_btn)
 
+    def who_speaks(btn, stop_btn=None):
+        if not v_input.get():
+            log(console, "[ERR] Source required."); return
+        cmd = [sys.executable, os.path.join(SCRIPTS_DIR, 'extract_voices.py'), v_input.get()]
+        if v_output.get().strip():
+            cmd.append(v_output.get().strip())      # the samples go next to the output
+        cmd += ['--speakers', '--min-silence', v_minsilence.get(),
+                '--dereverberate', v_deverb.get(), '--device', v_vox_device.get()]
+        if v_remove_music.get():
+            cmd += ['--remove-music', '--demucs-model', v_demucs_model.get(),
+                    '--demucs-shifts', v_demucs_shifts.get()]
+        run_cmd(cmd, console, btn, stop_btn, _on_speakers_line)
+
     btn_sep, stop_sep = make_btn(foot, ">  Separate", lancer,   17)
     btn_ana, stop_ana = make_btn(foot, "[?] Analyze", analyser, 1)
     btn_ana.config(bg='#7d5a2d')
+    btn_who, stop_who = make_btn(foot, "[?] Who speaks?", who_speaks, 2)
+    btn_who.config(bg='#5a2d7d')
 
 
 # ── Tab: Pitch ──────────────────────────────────────────────────────────────

@@ -7,6 +7,11 @@ ecapa: speaker embeddings, optionally anchored by --female-ref / --male-ref.
 sepformer: separate all speech blocks first, then route the estimated sources.
 pyannote: speaker turns; mixed/uncertain audio is retained in _review.wav.
 
+--speakers (Who speaks?): finds the voices with ECAPA, writes speaker_N.wav
+samples and speakers.json. --speaker N then keeps the whole phrases of voice N
+that pass a threshold calibrated on the recording; doubt goes to _review.wav
+(speaker_select.py, 3.11.0).
+
 --split-output writes _female / _male, plus _review.wav when needed and a JSON
 report. With --silence auto outputs keep the original timeline. With --silence 0
 selected regions are concatenated. Solo reference labels are chosen by the user;
@@ -1007,6 +1012,126 @@ def analyze_routing(input_file,method='f0',threshold=165,min_silence=.15,device=
     print('[*] Pitch labels are heuristic; use solo references for speaker identification.')
 
 
+# ── Who speaks? and keep one voice (3.11.0) ─────────────────────────────────
+
+def default_profile_path(source, output=None):
+    """<output folder, else source folder>/<source name>_speakers/speakers.json"""
+    folder = os.path.dirname(os.path.abspath(output if output else source))
+    stem = os.path.splitext(os.path.basename(source))[0]
+    return os.path.join(folder, stem + '_speakers', 'speakers.json')
+
+
+def _speaker_settings(min_silence, deverb_method, remove_music, demucs_model):
+    return dict(min_silence=float(min_silence), dereverberate=deverb_method,
+                remove_music=bool(remove_music),
+                demucs_model=demucs_model if remove_music else None)
+
+
+def _speaker_phrases(y, sr, min_silence):
+    import speaker_select as SS
+    return SS.split_long_phrases(y, sr, detect_segments(y, sr, min_silence=min_silence))
+
+
+def _mmss(seconds):
+    seconds = int(round(seconds))
+    return f'{seconds // 60}m{seconds % 60:02d}s' if seconds >= 60 else f'{seconds}s'
+
+
+def analyze_speakers(input_file, profile_path, source=None, deverb_method='none', device='cpu',
+                     remove_music=False, demucs_model='htdemucs_ft', demucs_shifts=2,
+                     min_silence=.15):
+    """Who speaks? Find the voices, write speaker_N.wav samples and speakers.json."""
+    import speaker_select as SS
+    from speaker_identity import SpeakerEncoder
+    source = source or input_file
+    y, sr = _load_processed_audio(input_file, deverb_method, device, remove_music,
+                                  demucs_model, demucs_shifts)
+    phrases = _speaker_phrases(y, sr, min_silence)
+    print(f'[*] {len(phrases)} phrases, {sum(b - a for a, b in phrases):.1f}s of speech', flush=True)
+    voices, cuts = SS.discover(y, sr, phrases, SpeakerEncoder(device=device),
+                               estimate=lambda audio, rate: _estimate_pitch(audio, rate, device))
+    if not voices:
+        raise RuntimeError('No phrase of 1 s or more: there is no voice to identify')
+    folder = os.path.dirname(os.path.abspath(profile_path))
+    os.makedirs(folder, exist_ok=True)
+    for name in os.listdir(folder):              # samples of an earlier analysis
+        if re.fullmatch(r'speaker_\d+\.wav', name):
+            os.unlink(os.path.join(folder, name))
+    for voice in voices:
+        sf.write(os.path.join(folder, f"speaker_{voice['number']}.wav"),
+                 SS.sample_audio(y, sr, voice['sample']), sr)
+    SS.write_profile(profile_path, source,
+                     _speaker_settings(min_silence, deverb_method, remove_music, demucs_model),
+                     voices, cuts)
+    print(f'[*] {len(voices)} voice(s) in {os.path.basename(source)}:')
+    for voice in voices:
+        f0 = f"{voice['median_f0']:.0f} Hz" if voice['median_f0'] else '- Hz'
+        print(f"    {voice['number']:>2}  {_mmss(voice['seconds']):>6}  F0 {f0:>6}  "
+              f"{voice['phrases']:>3} whole phrases{'  (minor)' if voice['minor'] else ''}  "
+              f"-> speaker_{voice['number']}.wav")
+    print('[*] Listen to the samples, then keep one voice with --speaker N '
+          '(1,3 when two samples are the same person).')
+    print(f'SPEAKERS_JSON={profile_path}', flush=True)
+    return voices
+
+
+def process_speaker(input_file, output_file, profile_path, numbers, source=None,
+                    silence_mode='auto', deverb_method='none', min_dur=.2, debug=False,
+                    remove_music=False, demucs_model='htdemucs_ft', device='cpu',
+                    mp3_bitrate=192, mp3_mode='cbr', min_silence=.15, demucs_shifts=2,
+                    margin=.08):
+    """Keep the whole phrases of the voices `numbers` of speakers.json."""
+    import speaker_select as SS
+    from speaker_identity import SpeakerEncoder
+    from voice_routing import assemble, write_report
+    source = source or input_file
+    profile = SS.load_profile(profile_path)
+    missing = sorted(set(numbers) - set(profile['centroids']))
+    if missing:
+        raise ValueError(f'No voice {missing} in {profile_path} '
+                         f'(voices: {sorted(profile["centroids"])})')
+    for note in SS.source_changes(profile, source, _speaker_settings(
+            min_silence, deverb_method, remove_music, demucs_model)):
+        print(f'[!] {note}')
+    y, sr = _load_processed_audio(input_file, deverb_method, device, remove_music,
+                                  demucs_model, demucs_shifts)
+    phrases = _speaker_phrases(y, sr, min_silence)
+    regions, calibration = SS.select_phrases(y, sr, phrases, SpeakerEncoder(device=device),
+                                             profile['centroids'], numbers, margin)
+    if debug:
+        for region in regions:
+            print(f'{region.start:8.2f}-{region.end:8.2f}s {region.label:7} {region.reason} '
+                  f'{region.score} {region.speaker}')
+    base, ext = os.path.splitext(output_file)
+    os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
+    out = assemble(y, sr, regions, {'target'}, silence_mode, minimum=min_dur)
+    if out is None:
+        if os.path.exists(output_file):
+            raise FileExistsError(f'No phrase of voice {numbers} passed. Old output still exists: '
+                                  f'{output_file}. Choose a new output name.')
+        print(f'[!] No phrase of voice {numbers} passed; no file written.')
+    else:
+        save_audio(out, sr, output_file, mp3_bitrate, mp3_mode)
+    review = assemble(y, sr, regions, {'unknown'}, silence_mode, minimum=0)
+    if review is not None:
+        save_audio(review, sr, base + '_review.wav', mp3_bitrate, mp3_mode)
+    report = write_report(base + '_separation.json', regions, 'speaker', extra=dict(
+        profile=os.path.abspath(profile_path), voices=list(numbers),
+        calibration=calibration, margin=margin))
+    seconds = {}
+    for region in regions:
+        seconds[region.reason] = seconds.get(region.reason, 0.) + region.end - region.start
+    threshold = calibration.get('threshold')
+    print(f"[*] Threshold {'-' if threshold is None else f'{threshold:.2f}'}: {calibration['rule']}")
+    print(f"[*] Kept {report['durations'].get('target', 0.):.1f}s of voice {numbers}; "
+          f"review {report['durations'].get('unknown', 0.):.1f}s; "
+          f"other voices dropped {report['durations'].get('other', 0.):.1f}s")
+    print('    ' + ', '.join(f'{reason} {value:.1f}s' for reason, value in sorted(seconds.items())))
+    print('[*] Report: ' + base + '_separation.json')
+    print('[*] Phrases are kept whole. Two voices speaking at once are not unmixed.')
+    return regions, calibration
+
+
 # ── Argument parsing ─────────────────────────────────────────────────────────
 
 KEEP_ALIASES = {
@@ -1062,6 +1187,13 @@ def main():
                    help="f0: pitch heuristic | ecapa: speaker matching | sepformer: unmix sources | pyannote: diarization")
     p.add_argument("--hf-token", default=os.environ.get("HF_TOKEN", os.environ.get("HUGGINGFACE_HUB_TOKEN", "")),
                    help="Token HuggingFace pour pyannote.audio")
+    p.add_argument('--speakers', action='store_true',
+                   help='Who speaks? Find the voices, write a sample of each and speakers.json')
+    p.add_argument('--speaker', default=None, metavar='N',
+                   help='Keep voice N of speakers.json, whole phrases only (several: 1,3)')
+    p.add_argument('--profile', default=None,
+                   help='speakers.json written by --speakers, read by --speaker (default: '
+                        '<output folder, else source folder>/<source name>_speakers/speakers.json)')
     p.add_argument('--female-ref', help='Solo example for the female output speaker')
     p.add_argument('--male-ref', help='Solo example for the male output speaker')
     p.add_argument('--match-minimum', type=float, default=.35, help='Heuristic minimum reference cosine')
@@ -1128,6 +1260,29 @@ def main():
         _references(args.female_ref,args.male_ref)
     except (ValueError,OSError) as exc:
         p.error(str(exc))
+    source_path=args.input
+    profile_path=os.path.abspath(os.path.expanduser(args.profile)) if args.profile else \
+        default_profile_path(source_path,args.output)
+    if args.speakers or args.speaker:
+        if args.speakers and args.speaker:
+            p.error('--speakers finds the voices and --speaker keeps one: run them one after the other')
+        if args.female_ref or args.male_ref:
+            p.error('Solo references and --speaker/--speakers are two ways to choose a voice: use one')
+        if args.method in ('sepformer','pyannote'):
+            p.error('--speaker/--speakers route whole phrases with ECAPA; not with sepformer or pyannote')
+        if (args.analyze or args.shorten_silences is not None or args.age
+                or args.pitch_shift is not None or args.keep=={'vocals_only'}):
+            p.error('--speaker/--speakers run on their own: no --analyze, silence shortening, '
+                    'age or pitch shift, or vocals only')
+    if args.speaker:
+        import speaker_select
+        try:
+            args.speaker=speaker_select.parse_speaker_numbers(args.speaker)
+        except ValueError as exc:
+            p.error(str(exc))
+        if not os.path.isfile(profile_path):
+            p.error(f'No speakers.json at {profile_path}: run Who speaks? (--speakers) first, '
+                    'or give --profile')
     if (args.female_ref or args.male_ref) and args.method=='f0':
         p.error('Choose --method ecapa, sepformer or pyannote to use speaker references')
     if args.output:
@@ -1146,7 +1301,7 @@ def main():
         print(f"[*] Tempo ×{_TEMPO} (pitch preserved) will be applied to outputs.")
 
     # Validate output requirement
-    if not args.analyze and args.output is None:
+    if not (args.analyze or args.speakers) and args.output is None:
         p.error("output est requis sauf avec --analyze")
 
     temporary_video_audio=None
@@ -1168,8 +1323,21 @@ def main():
             print(f"[*] Audio extrait: {_tmp.name}")
             args.input = _tmp.name
 
+        if args.speakers:
+            analyze_speakers(args.input,profile_path,source_path,args.dereverberate,args.device,
+                             args.remove_music,args.demucs_model,args.demucs_shifts,args.min_silence)
+
+        elif args.speaker:
+            if args.split_output:
+                print('[*] --split-output is not used with --speaker: the chosen voice goes to the '
+                      'output, doubtful phrases to _review.wav')
+            process_speaker(args.input,args.output,profile_path,args.speaker,source_path,
+                            args.silence,args.dereverberate,args.min_dur,args.debug,
+                            args.remove_music,args.demucs_model,args.device,args.mp3_bitrate,
+                            args.mp3_mode,args.min_silence,args.demucs_shifts,args.match_margin)
+
         # Mode analyse
-        if args.analyze:
+        elif args.analyze:
             analyze_routing(args.input,args.method,args.threshold,args.min_silence,args.device,
                             args.female_ref,args.male_ref,args.match_minimum,args.match_margin)
 

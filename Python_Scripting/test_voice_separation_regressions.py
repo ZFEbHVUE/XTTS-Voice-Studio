@@ -209,7 +209,7 @@ class IntegrationTests(unittest.TestCase):
             def __init__(self,parent=None,**kwargs):
                 super().__init__(parent,**kwargs)
                 if 'variable' in kwargs: checkboxes[kwargs.get('text','')]=kwargs['variable']
-        tk=types.SimpleNamespace(**{key:Widget for key in ('Frame','Label','Entry','Checkbutton')},
+        tk=types.SimpleNamespace(**{key:Widget for key in ('Frame','Label','Entry','Checkbutton','Button')},
                                   StringVar=Variable,BooleanVar=Variable)
         def add_row(parent,label,var,*args,**kwargs): FakeWidget.entries[label]=var
         def make_btn(parent,text,callback,row): callbacks[text]=callback;return Widget(),Widget()

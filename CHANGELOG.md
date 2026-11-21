@@ -11,6 +11,76 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.0 — 2026-11-21 — Who speaks? and keep one voice, whole phrases
+
+Seen on optiplex: [Vox] with `--method f0` gave poor results on a recording
+with a woman and other voices. By construction: `f0` labels 0.2 s stretches by
+pitch, so a word can go female, unknown, then male, and a low female phrase
+lands on the wrong side; `ecapa` without references judged 1.5 s windows
+clustered at a fixed cosine. Neither chooses a person, and neither keeps
+phrases whole, which is what a cloning reference needs.
+
+### Added
+
+- `speaker_select.py`, and in `extract_voices.py`:
+  - `--speakers` (**[?] Who speaks?**): finds the voices on ECAPA embeddings of
+    2 s windows, writes `speaker_N.wav` (about 10 s of each voice's most
+    typical phrases) and `speakers.json` (speech time, whole phrases, median F0,
+    centroid) in `<source name>_speakers/`, next to the output or the source.
+    The windows are cut in two by 2-means while within-side minus across-side
+    cosine, counted between different phrases only, reaches 0.12: the number of
+    voices needs no setting, and one speaker stays one voice.
+  - `--speaker N` (several: `1,3`) with `--profile`: keeps the phrases of that
+    voice whole. A phrase is kept when it is nearest to the voice, no 1 s window
+    of it prefers another voice, its cosine clears a threshold calibrated on the
+    recording (midway between the 10th percentile of the voice and the 90th of
+    the others; at the 90th of the others when they overlap; 0.25 floor), and it
+    beats the second voice by `--match-margin`. Doubt goes to `_review.wav`,
+    other voices are dropped, `_separation.json` gives each phrase its score and
+    reason, and the console the threshold and its rule.
+  - A profile made on another recording is accepted with a warning: the voice
+    found in one interview can be taken from the next one.
+- [Vox]: **[?] Who speaks?** button, **Voice to keep** list (speech time, F0,
+  minor voices marked) with **> Play** for each sample. A voice chosen there
+  takes precedence over Keep / F0; solo references and SepFormer/pyannote are
+  refused with it. Changing the source empties the list.
+
+### Measured
+
+Hugging Face is unreachable from the build machine, so speechbrain's ECAPA
+could not run there. The checks used another ECAPA-TDNN trained on VoxCeleb2
+(github.com/TaoRuijie/ECAPA-TDNN), on real speech: pyannote-audio's sample
+conversation (30 s, two people, fast turns and cross-talk, with its reference
+annotation) and speechbrain's test sentences of two speakers set in turns,
+three of them without a pause, plus 3 s of a third voice.
+
+| Recording | Voices found | Kept for each voice: right speaker / share of its speech |
+|---|---|---|
+| Sentences, 2 speakers + 3 s of a third | 3, each pure | 100 % / 75 %, 100 % / 74 %, 100 % / 97 % |
+| Conversation with cross-talk | 2 (cut at 0.20) | 88 % / 28 %, 100 % / 34 % |
+| One speaker, 6 sentences | 1 (cut refused at 0.02) | 100 % / 64 % |
+| One speaker, 6.7 s of the conversation | 1 | 100 % / 77 % |
+
+What did not work, before this version: clustering whole phrases put both
+people of the conversation into one voice (each phrase held both); a
+silhouette choice of the number of voices split one speaker into seven, one
+per phrase, because two windows of one phrase look alike whoever speaks.
+Phrases under 1 s, too short to identify, are most of what the kept share
+misses. On cross-talk the tool keeps little, and what it keeps can still hold
+the other voice under the dominant one: it routes phrases, it does not unmix.
+The 0.12 cut and the 0.25 floor are set on that model; confirm them on
+speechbrain's with a first real recording.
+
+### Tests
+
+- `test_3110_speaker_select.py` (16 tests): a simulated encoder where a voice
+  is a pure tone and a window holding two tones embeds as their mix; phrase
+  cutting, one / two / three voices, samples made of whole phrases, mixed and
+  short phrases to review, calibration cases, profile round trip and changes,
+  voice numbers, CLI rules and default profile path (video included), both
+  steps end to end, and the [Vox] list and commands.
+- Full suite: 675 tests, OK in both environments (TTS 0.22.0 and coqui-tts 0.28).
+
 ## 3.10.11 — 2026-11-21 — torchcrepe 0.0.22 accepted
 
 3.10.10 asked for torchcrepe >= 0.0.23. In the `xtts` environment of optiplex,
