@@ -87,7 +87,7 @@ def run_optimizer(td, options, heard=None, audio_key=None):
 
 
 def unseen_fails(text):
-    if text == FR_UNSEEN:
+    if text == FR_UNSEEN.rstrip('.'):
         return .07, 'Forty-eight people were already waiting on platform three.', 'en'
     return .93, text, 'fr'
 

@@ -1055,10 +1055,10 @@ def analyze_speakers(input_file, profile_path, source=None, deverb_method='none'
     folder = os.path.dirname(os.path.abspath(profile_path))
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):              # samples of an earlier analysis
-        if re.fullmatch(r'speaker_\d+\.wav', name):
+        if re.fullmatch(r'speaker_\d+(?:_listen)?\.wav', name):
             os.unlink(os.path.join(folder, name))
     for voice in voices:
-        sf.write(os.path.join(folder, f"speaker_{voice['number']}.wav"),
+        sf.write(os.path.join(folder, SS.sample_name(voice['number'])),
                  SS.sample_audio(y, sr, voice['sample']), sr)
     SS.write_profile(profile_path, source,
                      _speaker_settings(min_silence, deverb_method, remove_music, demucs_model),
@@ -1068,9 +1068,11 @@ def analyze_speakers(input_file, profile_path, source=None, deverb_method='none'
         f0 = f"{voice['median_f0']:.0f} Hz" if voice['median_f0'] else '- Hz'
         print(f"    {voice['number']:>2}  {_mmss(voice['seconds']):>6}  F0 {f0:>6}  "
               f"{voice['phrases']:>3} whole phrases{'  (minor)' if voice['minor'] else ''}  "
-              f"-> speaker_{voice['number']}.wav")
+              f"-> {SS.sample_name(voice['number'])}")
     print('[*] Listen to the samples, then keep one voice with --speaker N '
           '(1,3 when two samples are the same person).')
+    print('[*] The samples are for listening only, about 10 s each: to clone a voice, keep it '
+          'with --speaker N and curate that output.')
     print(f'SPEAKERS_JSON={profile_path}', flush=True)
     return voices
 

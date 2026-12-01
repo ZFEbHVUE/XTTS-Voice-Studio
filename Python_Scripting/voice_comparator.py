@@ -61,6 +61,7 @@ import sys
 import re
 import argparse
 import json
+from text_alignment import script_prose, spoken_text
 from xtts_settings import parse_block, format_block, validate
 import tempfile
 import numpy as np
@@ -154,19 +155,7 @@ def format_blocks(N, xtts, audio, lang):
 def clean_text(raw, lang='en'):
     """Strip pause/parameter markup, keep prose for a short test clip.
     Falls back to a built-in sentence IN THE TARGET LANGUAGE when empty."""
-    lines = []
-    for ln in (raw or "").splitlines():
-        s = ln.strip()
-        if not s:
-            continue
-        if s.startswith('{') or s.startswith('['):
-            continue
-        s = re.sub(r'\[pause[^\]]*\]', ' ', s, flags=re.I)
-        s = re.sub(r'\[/?parallel[^\]]*\]', ' ', s, flags=re.I)
-        s = s.strip()
-        if s:
-            lines.append(s)
-    text = ' '.join(lines).strip()
+    text = script_prose(raw)
     from probe_texts import default_text as _dt
     return text or _dt(lang)
 
@@ -346,10 +335,10 @@ def apply_post(raw_path, out_path, audio, xtts, lang, gen_path):
 def unseen_sentence(lang, fit_text, hold_text=None, explicit=None, excluded_texts=(), dedicated=False):
     """A final check must use neither the fitting text nor the selection text."""
     held = [hold_text] if isinstance(hold_text, str) else list(hold_text or [])
-    excluded = {t.strip().casefold() for t in [fit_text, *held, *excluded_texts] if t}
+    excluded = {spoken_text(t).casefold() for t in [fit_text, *held, *excluded_texts] if t}
     if explicit:
         candidate = clean_text(explicit, lang)
-        if candidate.casefold() in excluded:
+        if spoken_text(candidate).casefold() in excluded:
             raise ValueError("unseen-text must differ from fitting and hold-out sentences")
         return candidate
     from probe_texts import holdout_texts, probe_texts
@@ -359,7 +348,7 @@ def unseen_sentence(lang, fit_text, hold_text=None, explicit=None, excluded_text
     else:
         candidates = holdout_texts(lang, 2) + probe_texts(lang, 3)
     for candidate in candidates:
-        if candidate.strip().casefold() not in excluded:
+        if spoken_text(candidate).casefold() not in excluded:
             return candidate
     raise ValueError("No independent final-check sentence; supply --unseen-text")
 
@@ -618,28 +607,32 @@ def fit_rendered_tone(reference, reference_sr, render_sr, initial, render,
     return current,history
 
 
-def audio_holdouts(lang, fit_text, explicit=None, count=2, text_file=None):
+def audio_holdouts(lang, fit_text, explicit=None, count=2, text_file=None, *, fidelity=False, excluded=()):
     """Distinct post-processing selection sentences, excluding the fit text."""
     from probe_texts import holdout_texts, probe_texts
     candidates = ([clean_text(explicit, lang)] if explicit else [])
     if text_file:
         with open(text_file, encoding='utf-8-sig') as handle:
-            candidates += [clean_text(line.strip(), lang) for line in handle
-                           if line.strip() and not line.lstrip().startswith('#')]
+            candidates.extend(prose for line in handle if (prose := script_prose(line)))
     try:
-        candidates += holdout_texts(lang, 2) + probe_texts(lang, 3)
+        if fidelity:
+            from probe_texts import audio_selection_texts
+            candidates += audio_selection_texts(lang)
+        else:
+            candidates += holdout_texts(lang, 2) + probe_texts(lang, 3)
     except ValueError:
         if not text_file:
             raise
-    selected, seen = [], {fit_text.strip().casefold()}
+    seen = {spoken_text(t).casefold() for t in [fit_text, *excluded]}
+    selected = []
     for candidate in candidates:
-        key = candidate.strip().casefold()
-        if key not in seen:
+        key = spoken_text(candidate).casefold()
+        if key and key not in seen:
             selected.append(candidate)
             seen.add(key)
         if len(selected) == count:
             return selected
-    raise ValueError(f'{count} independent audio-selection sentences are required')
+    raise ValueError(f'{count} independent audio-selection sentences are required. Supply --audio-holdout-file with unused sentences.')
 
 
 def fit_audio_level(raw_path, out_path, block, xtts, lang, gen_path, target_dbfs=None):
@@ -900,7 +893,7 @@ def main():
             p.error(str(exc))
         print(f'[OK] Paired reference interval: {begin:.2f}-{finish:.2f}s; text: {text[:80]!r}')
     elif args.text_file and os.path.exists(args.text_file):
-        with open(args.text_file, encoding='utf-8') as fh:
+        with open(args.text_file, encoding='utf-8-sig') as fh:
             text = clean_text(fh.read(), lang)
     else:
         text = clean_text(args.text, lang)
@@ -915,12 +908,13 @@ def main():
     hold_text = None
     selection_texts = []
     if args.optimise_audio != 'none':
-        if args.holdout_text and clean_text(args.holdout_text, lang).casefold() == text.casefold():
+        if args.holdout_text and spoken_text(clean_text(args.holdout_text, lang)).casefold() == spoken_text(text).casefold():
             p.error("holdout-text must differ from the fitting sentence")
         try:
             selection_texts = audio_holdouts(lang, text, args.holdout_text,
                 count=3 if args.audio_objective == 'fidelity' else 2,
-                text_file=args.audio_holdout_file)
+                text_file=args.audio_holdout_file, fidelity=args.audio_objective == 'fidelity',
+                excluded=[*excluded_texts, args.unseen_text or ''] if args.audio_objective == 'fidelity' else ())
         except ValueError as exc:
             p.error(str(exc))
         hold_text = selection_texts
@@ -979,7 +973,7 @@ def main():
         else:
             # ── Generate the clone ONCE (the {} block is frozen, seed included) ───
             print(f"\n[*] Generating clone (seed {seed})...")
-            XC.generate(model, text, lang, latents, raw,
+            XC.generate(model, spoken_text(text), lang, latents, raw,
                         temperature=xtts.get('temp', 0.65),
                         length_penalty=xtts.get('len_pen', 1.0),
                         repetition_penalty=xtts.get('rep_pen', 5.0),
@@ -1239,7 +1233,7 @@ def main():
                     if key not in recognition:
                         if not pron:
                             pron.append(PronScorer(device='cpu', model=args.whisper_model))
-                        recognition[key] = pron[0].score(path, lang=lang, target_text=sentence)
+                        recognition[key] = pron[0].score(path, lang=lang, target_text=spoken_text(sentence))
                     return recognition[key]
 
                 def validate_fidelity(block, rank):
@@ -1248,7 +1242,7 @@ def main():
                         if number not in holdouts:
                             raw2 = os.path.join(tmpdir, f'fidelity_raw_{number}.wav')
                             base2 = os.path.join(tmpdir, f'fidelity_base_{number}.wav')
-                            XC.generate(model, sentence, lang, latents, raw2,
+                            XC.generate(model, spoken_text(sentence), lang, latents, raw2,
                                 temperature=xtts.get('temp', .65), length_penalty=xtts.get('len_pen', 1.),
                                 repetition_penalty=xtts.get('rep_pen', 5.), top_k=int(xtts.get('top_k', 50)),
                                 top_p=xtts.get('top_p', .85), num_beams=int(xtts.get('num_beams', 1)),
@@ -1383,7 +1377,7 @@ def main():
                     for number, selection_text in enumerate(selection_texts, 1):
                         print(f"\n  Audio hold-out {number}: {selection_text}")
                         raw2 = os.path.join(tmpdir, f'clone_raw_holdout_{number}.wav')
-                        XC.generate(model, selection_text, lang, latents, raw2,
+                        XC.generate(model, spoken_text(selection_text), lang, latents, raw2,
                                     temperature=xtts.get('temp', .65),
                                     length_penalty=xtts.get('len_pen', 1.),
                                     repetition_penalty=xtts.get('rep_pen', 5.),
@@ -1754,7 +1748,7 @@ def main():
                     dedicated=args.optimise_audio != 'none' and args.audio_objective == 'fidelity')
                 _raw2 = os.path.join(tmpdir, 'clone_unseen_raw.wav')
                 _out2 = os.path.join(tmpdir, 'clone_unseen.wav')
-                XC.generate(model, UNSEEN, lang, latents, _raw2,
+                XC.generate(model, spoken_text(UNSEEN), lang, latents, _raw2,
                             temperature=xtts.get('temp', 0.65),
                             length_penalty=xtts.get('len_pen', 1.0),
                             repetition_penalty=xtts.get('rep_pen', 5.0),

@@ -240,16 +240,8 @@ PARAMS_GLOBAUX_DEFAUT = DEFAULT_XTTS_PARAMS
 # ─────────────────────────────────────────────────────────────────────────────
 
 def clean_text(text):
-    """Strip trailing punctuation so XTTS does not vocalise it.
-
-    Pitch marks are removed too -- vowel marks {+2} / {0>-3} and word tags
-    [p:+2] / [p:?] -- so an annotated prompt can be generated as it is; the
-    marks are applied afterwards to the audio by vowel_pitch.py ([Pit] tab)."""
-    text = re.sub(r'\{(?=[^}]*\d)\s*(?:[A-G](?:#|b)?\d|[+-]?\d+(?:\.\d+)?(?:>[+-]?\d+(?:\.\d+)?)?)?\s*,?\s*(?:[xdb]\d+(?:\.\d+)?)?\s*\}', '', text)
-    text = re.sub(r'\[p:(?:[+-]?\d+(?:\.\d+)?|\?)\]', '', text)
-    text = re.sub(r'[.!?]+\s*$', '', text)
-    text = re.sub(r'\s+', ' ', text)
-    return text.strip()
+    from text_alignment import spoken_text
+    return spoken_text(text)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1105,7 +1097,32 @@ def parse_audio_files(args):
 
     Returns: (voice_files, ambient_file, punctual_music_files)
     """
-    voice_groups = [[]]   # list of lists — current group starts empty
+    if any(arg in ('--voice', '--ambient', '--sound') for arg in args):
+        import argparse
+        parser = argparse.ArgumentParser(description="Assign audio files to Studio roles")
+        parser.add_argument('--voice', nargs='+', action='append', required=True,
+                            metavar='ARG', help='voice number followed by its reference files')
+        parser.add_argument('--ambient', metavar='FILE')
+        parser.add_argument('--sound', action='append', default=[], metavar='FILE')
+        media = parser.parse_args(args)
+        slots = {}
+        for number, *paths in media.voice:
+            if not number.isascii() or not number.isdecimal() or int(number) < 1 or not paths:
+                parser.error('--voice requires a positive voice number and at least one reference')
+            slot = int(number)
+            if slot in slots:
+                parser.error(f'Voice {slot} is listed twice. Group its references after one --voice.')
+            slots[slot] = paths
+        for path in [ref for refs in slots.values() for ref in refs] + media.sound + (
+                [media.ambient] if media.ambient else []):
+            if not os.path.isfile(path):
+                parser.error(f'Audio file not found: {path}')
+        for slot, paths in slots.items():
+            for index, path in enumerate(paths, 1):
+                print(f'   [*] Voice #{slot} ref #{index}: {os.path.abspath(path)}')
+        return [slots.get(i, []) for i in range(1, max(slots) + 1)], media.ambient, media.sound
+
+    voice_groups = [[]]   # legacy positional command: infer roles from paths
     ambient_file = None
     music_files  = []
 
@@ -1154,18 +1171,59 @@ def parse_audio_files(args):
 # Sentence audio generator (helper — shared by main loop and parallel blocks)
 # ─────────────────────────────────────────────────────────────────────────────
 
+class ScriptError(ValueError):
+    """A script that cannot be rendered with the voices given (3.11.1)."""
+
+
+# [parallel...] and [/parallel] come BEFORE [\d+...] in the alternation, so
+# that the generic bracket pattern does not swallow them.
+_SEGMENTS = re.compile(
+    r'(\{[^}]+\}'
+    r'|\[pause=[\d.]+s?(?:,start)?\]'
+    r'|\[parallel[^\]]*\]'
+    r'|\[/parallel\]'
+    r'|\[\d+(?:\s*,\s*[^]]*?)?\]'
+    r'|\[music=\d+(?:,(?:music_\d+|[\d.]+s?,)?[-+]?\d+)?\])')
+
+
+def script_segments(clean_content):
+    return [s for s in _SEGMENTS.split(clean_content) if s and s.strip()]
+
+
+def script_voice_numbers(segments):
+    """Voice numbers the script switches to: {N, ...} and [N, ...] blocks.
+    0 is not a voice (a block for every voice), so it is left out."""
+    numbers = set()
+    for segment in segments:
+        m = re.match(r'[\[{]\s*(\d+)\s*(?:,|[\]}])', segment.strip())
+        if m and int(m.group(1)) > 0:
+            numbers.add(int(m.group(1)))
+    return numbers
+
+
+def check_script_voices(segments, voice_files):
+    """Stop before the model loads when the script uses a voice without references."""
+    missing = sorted(n for n in script_voice_numbers(segments)
+                     if n > len(voice_files) or not voice_files[n - 1])
+    if missing:
+        names = ', '.join(str(n) for n in missing)
+        raise ScriptError(
+            f"No reference file for voice{'s' if len(missing) > 1 else ''} {names}, used by "
+            f"the script. Fill Voice [{missing[0]}] in [Gen], or give --voice {missing[0]} FILE "
+            f"on the command line.")
+
+
 def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
-                             config, xtts_params, temp_file):
+                             config, xtts_params, temp_file, take_selector=None):
     """
     Generate and fully process audio for a single clean sentence.
     Returns AudioSegment on success, None on error.
     Pipeline: TTS -> render_voice_chain (effects -> rubberband -> volume -> limiter)
     """
+    if not 1 <= voice_num <= len(voice_files) or not voice_files[voice_num - 1]:
+        raise ScriptError(f'No references assigned to voice {voice_num}')
     if voice_num not in tts_instances:
         print(f"  [!]  TTS instance for voice {voice_num} not found")
-        return None
-    if voice_num > len(voice_files):
-        print(f"  [!]  Voice #{voice_num} not available (only {len(voice_files)} voices loaded)")
         return None
 
     speaker_wav = voice_files[voice_num - 1]
@@ -1193,19 +1251,26 @@ def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
                    if xtts_params.get(k, 0)})
             print(f"  [*] Voice {voice_num}: conditioning cached "
                   f"(gpt={lat_key[2]}s, chunk={lat_key[3]}s, ref={lat_key[4]}s)")
-        _XC.generate(
-            model, clean, config.get('language', 'fr'), _LAT_CACHE[lat_key],
-            temp_file, temperature=xtts_params['temperature'],
-            length_penalty=xtts_params['length_penalty'],
-            repetition_penalty=xtts_params['repetition_penalty'],
-            top_k=int(xtts_params['top_k']), top_p=xtts_params['top_p'],
-            num_beams=int(xtts_params.get('num_beams', 1)),
-            do_sample=bool(xtts_params.get('do_sample', 1)),
-            enable_text_splitting=True, speed=1.0,
-            seed=xtts_params.get('seed'),
-            **({'typical_p': xtts_params['typical_p']} if xtts_params.get('typical_p', 1.) < 1 else {}))
-        audio = AudioSegment.from_wav(temp_file)
-        return render_voice_chain(audio, config, xtts_params)
+
+        def render(seed):
+            _XC.generate(
+                model, clean, config.get('language', 'fr'), _LAT_CACHE[lat_key],
+                temp_file, temperature=xtts_params['temperature'],
+                length_penalty=xtts_params['length_penalty'],
+                repetition_penalty=xtts_params['repetition_penalty'],
+                top_k=int(xtts_params['top_k']), top_p=xtts_params['top_p'],
+                num_beams=int(xtts_params.get('num_beams', 1)),
+                do_sample=bool(xtts_params.get('do_sample', 1)),
+                enable_text_splitting=True, speed=1.0,
+                seed=seed,
+                **({'typical_p': xtts_params['typical_p']} if xtts_params.get('typical_p', 1.) < 1 else {}))
+            audio = AudioSegment.from_wav(temp_file)
+            return render_voice_chain(audio, config, xtts_params)
+
+        seed = xtts_params.get('seed')
+        if take_selector and xtts_params.get('do_sample', 1) and xtts_params.get('num_beams', 1) == 1:
+            return take_selector.choose(render, fingerprints, clean, config.get('language', 'fr'), seed)
+        return render(seed)
     except FileNotFoundError as e:
         # An external tool is missing (almost always ffmpeg or rubberband).
         # Returning None here drops the sentence, and dropping every sentence
@@ -1224,7 +1289,7 @@ def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def process_parallel_block(inner_segments, voice_files, tts_instances,
-                            xtts_params_by_voice, offsets, temp_file):
+                            xtts_params_by_voice, offsets, temp_file, render_sentence=None):
     """
     Process a [parallel] ... [/parallel] block.
 
@@ -1240,6 +1305,7 @@ def process_parallel_block(inner_segments, voice_files, tts_instances,
 
     Returns: (mixed AudioSegment, total_duration_ms, sentences_generated_count)
     """
+    render_sentence = render_sentence or generate_sentence_audio
     offsets_str = ','.join(f"{o/1000:.1f}s" for o in offsets) if offsets else "0s"
     print(f"\n  [PARALLEL] Starting parallel block (offsets=[{offsets_str}], "
           f"{len(inner_segments)} inner segments)")
@@ -1274,7 +1340,9 @@ def process_parallel_block(inner_segments, voice_files, tts_instances,
         if is_params_xtts_bracket(seg):
             vn, new_params = xtts_block_params(
                 seg, {**xtts_params_by_voice, **local_xtts}, DEFAULT_XTTS_PARAMS.copy())
-            if vn and vn <= len(voice_files):
+            if vn and (vn > len(voice_files) or not voice_files[vn - 1]):
+                raise ScriptError(f'No references assigned to voice {vn}')
+            if vn:
                 local_xtts[vn] = new_params
                 cur_voice = vn
                 cur_xtts  = new_params
@@ -1285,7 +1353,9 @@ def process_parallel_block(inner_segments, voice_files, tts_instances,
              not seg.startswith('[music=') and \
              ((',' in seg) or (len(seg) > 1 and seg[1].isdigit())):
             vn, cfg = parse_voice_config(seg)
-            if vn and vn <= len(voice_files):
+            if vn and (vn > len(voice_files) or not voice_files[vn - 1]):
+                raise ScriptError(f'No references assigned to voice {vn}')
+            if vn:
                 cur_voice  = vn
                 cur_config = cfg
                 cur_xtts   = local_xtts.get(vn, xtts_params_by_voice.get(
@@ -1353,7 +1423,7 @@ def process_parallel_block(inner_segments, voice_files, tts_instances,
                       f"{clean[:40]}{'...' if len(clean) > 40 else ''}")
 
                 t_start = time.time()
-                audio = generate_sentence_audio(clean, vn, voice_files, tts_instances,
+                audio = render_sentence(clean, vn, voice_files, tts_instances,
                                                 cfg, xp, temp_file)
                 if audio is not None:
                     track_audio += audio
@@ -1518,20 +1588,40 @@ def export_final(audio, path, mp3_bitrate=192, mp3_mode='cbr'):
 
 
 def generate_meditation(text, output_file, voice_files, ambient_file, music_files,
-                        mp3_bitrate=192, mp3_mode='cbr'):
+                        mp3_bitrate=192, mp3_mode='cbr', voice_takes=1):
+    from functools import partial
+    render_sentence = generate_sentence_audio
+    if voice_takes != 1:
+        from voice_takes import VoiceTakeSelector
+        render_sentence = partial(render_sentence, take_selector=VoiceTakeSelector(voice_takes))
+    with tempfile.TemporaryDirectory(prefix='xtts_studio_render_') as directory:
+        return _generate_meditation(text, output_file, voice_files, ambient_file, music_files,
+                                    mp3_bitrate, mp3_mode, os.path.join(directory, 'raw.wav'),
+                                    render_sentence)
+
+
+def _generate_meditation(text, output_file, voice_files, ambient_file, music_files,
+                         mp3_bitrate, mp3_mode, temp_file, render_sentence):
     # Reset per-voice config memory for this generation run
     _voice_last_config.clear()
 
     print("[*] Guided Meditation Generator - VERSION 23 - GPT_COND_LEN + REVERB + GATE + PAN + LIMITER")
-    print(f"   [*] Available voices: {len(voice_files)}")
+    print(f"   [*] Available voices: {sum(bool(v) for v in voice_files)}")
     for i, v in enumerate(voice_files, 1):
+        if not v:
+            continue
         if isinstance(v, list):
             names = " + ".join(os.path.basename(f) for f in v)
             print(f"      Voice {i}: [{names}]")
         else:
             print(f"      Voice {i}: {os.path.basename(v)}")
+        from reference_checks import reference_notes
+        for note in reference_notes(v):
+            print(f"      [!] Voice {i}: {note}")
 
-    # Extract per-voice XTTS params BEFORE text cleaning
+    # A sharp in {F#4} must be removed before the script comment parser sees it.
+    from text_alignment import strip_pitch_marks
+    text = strip_pitch_marks(text)
     xtts_params_by_voice = extract_per_voice_params(text)
 
     # Summary
@@ -1557,13 +1647,11 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
         print(f"[*] Initial seed = {sval} (voice 1)")
 
     ambient_vol, music_configs, clean_content = extract_config(text)
-    # Pitch and duration marks ({-2}, {0>-3}, {x1.8}, {-2 x1.8} after a vowel, [p:+2] after a word) are for the
-    # [Pit] tab, not for XTTS. They must go BEFORE the split below: its generic
-    # "{...}" pattern would otherwise take "{-2}" for an XTTS parameter block and
-    # cut "Dé{-2}tends" into two separate utterances, "Dé" and "tends".
-    clean_content = re.sub(r'\{(?=[^}]*\d)\s*(?:[A-G](?:#|b)?\d|[+-]?\d+(?:\.\d+)?(?:>[+-]?\d+(?:\.\d+)?)?)?\s*,?\s*(?:[xdb]\d+(?:\.\d+)?)?\s*\}', '', clean_content)
-    clean_content = re.sub(r'\[p:(?:[+-]?\d+(?:\.\d+)?|\?)\]', '', clean_content)
-    clean_content = re.sub(r'\[tempo=[\d.]+\]', '', clean_content, flags=re.I)   # tempo of note marks
+    # Split text into segments -- v22: also captures [parallel...] and [/parallel].
+    # Checked before the model loads: a voice without references used to stop
+    # the render only when the script reached it, minutes later (3.11.1).
+    segments = script_segments(clean_content)
+    check_script_voices(segments, voice_files)
 
     # Single shared TTS instance — XTTS v2 is a voice cloning model, so
     # the same model handles every voice. The actual voice switch happens
@@ -1576,26 +1664,12 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
     _LAT_CACHE.clear()
     print('   [*] Low-level cloning active; reference duration and decode mode '
           'come from each voice block. Seed is reapplied per sentence.')
-    tts_instances = {i: shared_tts for i in range(1, len(voice_files) + 1)}
+    tts_instances = {i: shared_tts for i, refs in enumerate(voice_files, 1) if refs}
     for i in tts_instances:
         print(f"   [OK] TTS ready for voice {i}")
 
-    # Split text into segments — v22: also captures [parallel...] and [/parallel]
-    # NOTE: [parallel...] and [/parallel] patterns must come BEFORE [\d+...] in the
-    # alternation to avoid being swallowed by the generic bracket pattern.
-    raw_segments = re.split(
-        r'(\{[^}]+\}'
-        r'|\[pause=[\d.]+s?(?:,start)?\]'
-        r'|\[parallel[^\]]*\]'
-        r'|\[/parallel\]'
-        r'|\[\d+(?:\s*,\s*[^]]*?)?\]'
-        r'|\[music=\d+(?:,(?:music_\d+|[\d.]+s?,)?[-+]?\d+)?\])',
-        clean_content
-    )
-    segments = [s for s in raw_segments if s and s.strip()]
 
     voice_audio        = AudioSegment.empty()
-    temp_file          = "/tmp/temp_tts_v23.wav"
     music_to_apply     = []
     position_ms        = 0
 
@@ -1656,7 +1730,7 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
             t_parallel_start = time.time()
             mixed_audio, block_dur_ms, n_sentences, block_cues = process_parallel_block(
                 inner_segments, voice_files, tts_instances,
-                xtts_params_by_voice, offsets, temp_file
+                xtts_params_by_voice, offsets, temp_file, render_sentence
             )
 
             if block_dur_ms > 0:
@@ -1743,28 +1817,27 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
              (segment.startswith('[') and len(segment) > 1 and segment[1].isdigit()):
             voice_num, config = parse_voice_config(segment)
             if voice_num:
-                if voice_num <= len(voice_files):
-                    current_voice   = voice_num
-                    current_config  = config
-                    current_xtts_params = xtts_params_by_voice.get(
-                        voice_num, xtts_params_by_voice.get(0, DEFAULT_XTTS_PARAMS.copy())
-                    )
-                    sv = current_xtts_params.get('seed')
-                    if sv is not None:
-                        random.seed(sv); np.random.seed(sv); torch.manual_seed(sv)
-                        if torch.cuda.is_available(): torch.cuda.manual_seed_all(sv)
-                    print(f"  [*] Voice {current_voice}: speed={config['speed']}x "
-                          f"vol={config['volume']:+.0f}dB "
-                          f"lang={config['language'].upper()} | "
-                          f"trim={current_xtts_params['trim_start']:.0f}/"
-                          f"{current_xtts_params['trim_end']:.0f}ms "
-                          f"fade={current_xtts_params['fade_in']:.0f}/"
-                          f"{current_xtts_params['fade_out']:.0f}ms "
-                          f"rep_pen={current_xtts_params['repetition_penalty']} "
-                          f"len_pen={current_xtts_params['length_penalty']} "
-                          f"seed={sv}")
-                else:
-                    print(f"  [!]  Voice #{voice_num} not available")
+                if voice_num > len(voice_files) or not voice_files[voice_num - 1]:
+                    raise ScriptError(f'No references assigned to voice {voice_num}')
+                current_voice   = voice_num
+                current_config  = config
+                current_xtts_params = xtts_params_by_voice.get(
+                    voice_num, xtts_params_by_voice.get(0, DEFAULT_XTTS_PARAMS.copy())
+                )
+                sv = current_xtts_params.get('seed')
+                if sv is not None:
+                    random.seed(sv); np.random.seed(sv); torch.manual_seed(sv)
+                    if torch.cuda.is_available(): torch.cuda.manual_seed_all(sv)
+                print(f"  [*] Voice {current_voice}: speed={config['speed']}x "
+                      f"vol={config['volume']:+.0f}dB "
+                      f"lang={config['language'].upper()} | "
+                      f"trim={current_xtts_params['trim_start']:.0f}/"
+                      f"{current_xtts_params['trim_end']:.0f}ms "
+                      f"fade={current_xtts_params['fade_in']:.0f}/"
+                      f"{current_xtts_params['fade_out']:.0f}ms "
+                      f"rep_pen={current_xtts_params['repetition_penalty']} "
+                      f"len_pen={current_xtts_params['length_penalty']} "
+                      f"seed={sv}")
 
         # ── Punctual music  [music=N]  ──────────────────────────────────────
         elif segment.startswith('[music='):
@@ -1790,7 +1863,7 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
                   f"[{current_config['speed']}x, {current_config['volume']:+.0f}dB] "
                   f"{clean[:40]}{'...' if len(clean) > 40 else ''}")
 
-            audio = generate_sentence_audio(
+            audio = render_sentence(
                 clean, current_voice, voice_files, tts_instances,
                 current_config, current_xtts_params, temp_file
             )
@@ -1819,9 +1892,6 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
                 print(f"[PROGRESS={step_done}/{total_steps}]")
 
         i += 1
-
-    if os.path.exists(temp_file):
-        os.remove(temp_file)
 
     # ── Mix music ────────────────────────────────────────────────────────────
     print(f"\n[*] Mixing music...")
@@ -1878,6 +1948,7 @@ def generate_meditation(text, output_file, voice_files, ambient_file, music_file
 def main():
     if len(sys.argv) < 4:
         print("Usage: python guided_meditation_generator_v23.py script.txt output.(wav|mp3|flac|ogg) voice1.wav [voice2.wav ...] [music...] [--mp3-bitrate 192] [--mp3-mode cbr|vbr]")
+        print("Explicit roles: script.txt output.wav --voice 1 ref-a.wav ref-b.wav [--voice 2 ref-c.wav] [--ambient bed.wav] [--sound bell.wav] [--voice-takes 1..5]")
         print("\nVERSION 23 - gpt_cond_len/chunk_len/sound_norm_refs + reverb/noise_gate/pan/limiter + parallel overlay")
         print("\nAUDIO bracket syntax:")
         print("  [N, LANG, speed, vol, eq_low, eq_mid, eq_high, hp, lp, NR, comp, de-ess]")
@@ -1910,14 +1981,18 @@ def main():
 
     import argparse as _ap
 
-    # Pre-filter --mp3-* from argv to avoid confusion with -- voice separator
+    # Pull out scalar render options before parsing the legacy "--" voice separator.
     _raw = sys.argv[1:]
     _mp3_args, _other_args = [], []
     _i = 0
     while _i < len(_raw):
-        if _raw[_i] in ('--mp3-bitrate', '--mp3-mode') and _i+1 < len(_raw):
-            _mp3_args += [_raw[_i], _raw[_i+1]]
-            _i += 2
+        option, equals, _ = _raw[_i].partition('=')
+        if option in ('--mp3-bitrate', '--mp3-mode', '--voice-takes'):
+            _mp3_args.append(_raw[_i])
+            _i += 1
+            if not equals and _i < len(_raw):
+                _mp3_args.append(_raw[_i])
+                _i += 1
         else:
             _other_args.append(_raw[_i])
             _i += 1
@@ -1926,7 +2001,8 @@ def main():
     _parser.add_argument('--mp3-bitrate', type=int, default=192,
                          choices=[128, 160, 192, 256, 320])
     _parser.add_argument('--mp3-mode', default='cbr', choices=['cbr', 'vbr'])
-    _known, _ = _parser.parse_known_args(_mp3_args)
+    _parser.add_argument('--voice-takes', type=int, choices=range(1, 6), default=1)
+    _known = _parser.parse_args(_mp3_args)
     mp3_bitrate = _known.mp3_bitrate
     mp3_mode    = _known.mp3_mode
 
@@ -1962,8 +2038,15 @@ def main():
         print("[!] Could not read input file (encoding issue).")
         sys.exit(1)
 
-    generate_meditation(text, output_file, voice_files, ambient_file, music_files,
-                        mp3_bitrate=mp3_bitrate, mp3_mode=mp3_mode)
+    render_options = dict(mp3_bitrate=mp3_bitrate, mp3_mode=mp3_mode)
+    if _known.voice_takes > 1:
+        render_options['voice_takes'] = _known.voice_takes
+    try:
+        generate_meditation(text, output_file, voice_files, ambient_file, music_files, **render_options)
+    except ScriptError as exc:
+        print(f"[ERR] {exc}")
+        sys.stdout.flush()
+        sys.exit(1)
 
     # Flush stdout and exit hard: os._exit(0) skips Python's normal teardown,
     # which prevents XTTS/torch/CUDA shutdown logs from scrolling past the

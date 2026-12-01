@@ -674,13 +674,13 @@ def tab_generator(nb):
     btn_add_voice.pack(anchor='w', padx=4, pady=2)
 
     def add_gen_voice_row(num, path=""):
-        v_num  = tk.IntVar(value=num)
+        v_num  = tk.StringVar(value=f"Voice [{num}]")
         v_refs = tk.StringVar(value=path)
         row_f  = tk.Frame(voices_frame)
         row_f.pack(fill='x', padx=2, pady=1, before=btn_add_voice)
         row_f.grid_columnconfigure(1, weight=1)
 
-        tk.Label(row_f, text=f"Voice [{num}]", width=9, anchor='w').pack(side='left')
+        tk.Label(row_f, textvariable=v_num, width=9, anchor='w').pack(side='left')
 
         entry = tk.Entry(row_f, textvariable=v_refs)
         entry.pack(side='left', fill='x', expand=True, padx=3)
@@ -701,6 +701,8 @@ def tab_generator(nb):
         def remove(e=entry_tuple):
             e[2].destroy()
             voice_rows_gen.remove(e)
+            for slot, (label, _, _) in enumerate(voice_rows_gen, 1):
+                label.set(f"Voice [{slot}]")
 
         tk.Button(row_f, text="X", width=2, fg='red', command=remove).pack(side='left', padx=1)
         voice_rows_gen.append(entry_tuple)
@@ -711,6 +713,15 @@ def tab_generator(nb):
         add_gen_voice_row(len(voice_rows_gen) + 1)
 
     btn_add_voice.config(command=add_gen_voice)
+
+    v_voice_takes = tk.StringVar(value='1')
+    take_bar = tk.Frame(voices_frame)
+    take_bar.pack(anchor='w', padx=4, pady=2)
+    tk.Label(take_bar, text="Takes per phrase").pack(side='left')
+    ttk.Combobox(take_bar, textvariable=v_voice_takes, width=3, state='readonly',
+                 values=['1', '2', '3', '4', '5']).pack(side='left', padx=4)
+    tk.Label(take_bar, text="1 uses the preset take. More takes compare speaker similarity and transcription.",
+             fg='grey').pack(side='left')
 
     add_row(f, "Ambient",       v_ambient, 4, [("Audio","*.wav *.mp3 *.flac *.ogg"),("All","*.*")], initialdir=DIR_AMBIENT)
     # ── Punctual sounds — one row per sound, numbered like the voices ────────
@@ -813,7 +824,7 @@ def tab_generator(nb):
         if not path:
             return
         sounds = [v.get().strip() for _l, v, _r in music_rows_gen if v.get().strip()]
-        voices = [v.get().strip() for _n, v, _f in voice_rows_gen if v.get().strip()]
+        voices = [v.get().strip() for _n, v, _f in voice_rows_gen]
         # Build the whole text before touching the file: opening it truncates
         # at once, so a failure here would leave an empty project behind.
         try:
@@ -833,6 +844,7 @@ def tab_generator(nb):
                 + f"format      = {v_gen_format.get()}\n"
                 + f"mp3_bitrate = {v_gen_mp3_bitrate.get()}\n"
                 + f"mp3_mode    = {v_gen_mp3_mode.get()}\n"
+                + f"voice_takes = {v_voice_takes.get()}\n"
                 + "--- script ---\n"
                 + editor.get('1.0', 'end-1c'))
         except Exception as e:
@@ -889,6 +901,8 @@ def tab_generator(nb):
             v_gen_mp3_bitrate.set(cfg['mp3_bitrate'])
         if cfg.get('mp3_mode'):
             v_gen_mp3_mode.set(cfg['mp3_mode'])
+        takes = cfg.get('voice_takes', '1')
+        v_voice_takes.set(takes if takes in ('1', '2', '3', '4', '5') else '1')
 
         # Rebuild the rows rather than filling the existing ones: the project
         # may hold more or fewer than are on screen.
@@ -1199,28 +1213,44 @@ def tab_generator(nb):
     def _restore_preset_refs(d):
         refs = d.get('references')
         if not refs:
-            return
-        if not all(os.path.isfile(path) for path in refs):
-            messagebox.showwarning('Voice references',
-                'Some saved reference files are missing. Choose their new locations before generating.')
-            return
+            return True  # older presets carry only their two blocks
         n = int(d['xtts'].strip()[1:].split(',')[0])
+        current = split_paths(voice_rows_gen[n - 1][1].get()) if n <= len(voice_rows_gen) else []
+        if current and current != refs:
+            choice = messagebox.askyesnocancel('Voice references',
+                f'Use the saved references for voice {n}?\n'
+                'Yes: use the preset references.\nNo: apply these settings to the current voice.\n'
+                'Cancel: leave the script as it is.', parent=f)
+            if choice is None:
+                return False
+            if not choice:
+                return True
+
+        located = []
+        for path in refs:
+            if not os.path.isfile(path):
+                # Locate each clip in order. A basename such as speaker_1.wav
+                # can belong to different people in different recordings.
+                path = filedialog.askopenfilename(
+                    parent=f, title=f'Locate reference {len(located) + 1} for voice {n}: {path}',
+                    initialdir=_ensure_dir(DIR_VOICES), initialfile=os.path.basename(path),
+                    filetypes=[('Audio', '*.wav *.mp3 *.flac *.ogg'), ('All', '*.*')])
+                if not path or not os.path.isfile(path):
+                    _status('Preset insertion cancelled. A voice reference is missing.')
+                    return False
+            located.append(path)
         while len(voice_rows_gen) < n:
             add_gen_voice_row(len(voice_rows_gen) + 1)
-        target = voice_rows_gen[n - 1][1]
-        value = ' ; '.join(refs)
-        if target.get().strip() and split_paths(target.get()) != refs:
-            if not messagebox.askyesno('Voice references',
-                    f'Replace the current references of voice {n} with those saved in the preset?'):
-                return
-        target.set(value)
+        voice_rows_gen[n - 1][1].set(' ; '.join(located))
+        return True
 
     def _insert_preset():
         d = VP.get(v_preset.get()) if VP else None
         if not d:
             _status("No preset selected")
             return
-        _restore_preset_refs(d)
+        if not _restore_preset_refs(d):
+            return
         # A comment line (ignored by the generator) names the voice above the blocks.
         _insert(VP.insert_text(d))
 
@@ -1273,7 +1303,8 @@ def tab_generator(nb):
         if not e:
             _status(f"No {{}} / [] pair in {os.path.basename(p)}")
             return
-        _restore_preset_refs(e)
+        if not _restore_preset_refs(e):
+            return
         _insert(VP.insert_text(e))
         bits = [e.get('source', ''), e.get('date', ''), e.get('scores_text', '')]
         _status(f"{e.get('name', os.path.basename(p))} - "
@@ -1579,17 +1610,11 @@ def tab_generator(nb):
         if editor.get('1.0', 'end-1c').strip():
             sauvegarder_prompt()
 
-        # Collect voices — separate rows with "--" so generator knows voice boundaries
         voice_args = []
-        valid_rows = [(vn, vr, vf) for vn, vr, vf in voice_rows_gen if vr.get().strip()]
-        for i, (_vnum, _vrefs, _vframe) in enumerate(valid_rows):
-            # Same tolerant splitting as everywhere else: a reference file whose
-            # name contains a space -- common enough -- was being cut into
-            # fragments here and each fragment passed as a separate file.
-            files = [rf for rf in split_paths(_vrefs.get()) if rf != '+']
-            voice_args += files
-            if i < len(valid_rows) - 1:
-                voice_args.append('--')  # separator between voices
+        for slot, (_, field, _) in enumerate(voice_rows_gen, 1):
+            paths = [p for p in split_paths(field.get()) if p != '+']
+            if paths:
+                voice_args += ['--voice', str(slot), *paths]
 
         if not v_script.get() or not v_output.get() or not voice_args:
             log(console, "[ERR] Script, output and at least one voice required."); return
@@ -1603,9 +1628,12 @@ def tab_generator(nb):
                os.path.join(SCRIPTS_DIR, 'guided_meditation_generator_v23.py'),
                v_script.get(), v_output.get()]
         cmd += voice_args
-        if v_ambient.get(): cmd += split_paths(v_ambient.get())
-        _mus = [v.get().strip() for _l, v, _r in music_rows_gen if v.get().strip()]
-        if _mus:            cmd += _mus
+        if v_ambient.get().strip():
+            cmd += ['--ambient', v_ambient.get().strip()]
+        for _, field, _ in music_rows_gen:
+            if field.get().strip():
+                cmd += ['--sound', field.get().strip()]
+        cmd += ['--voice-takes', v_voice_takes.get()]
         cmd += ['--mp3-bitrate', v_gen_mp3_bitrate.get(), '--mp3-mode', v_gen_mp3_mode.get()]
         run_cmd(cmd, console, btn, stop_btn)
 
@@ -2068,6 +2096,7 @@ def tab_auto(nb):
     # script make both speak like the production text.
     v_a_probe_file = tk.StringVar(value='')
     v_a_hold_file = tk.StringVar(value='')
+    v_a_audio_hold_file = tk.StringVar(value='')
     # Set while 'auto all' chains the autos: each one's "then press auto
     # next to ..." hint is noise when the next one runs by itself.
     _chain = [False]
@@ -2323,17 +2352,17 @@ def tab_auto(nb):
     sent = tk.Frame(f)
     sent.grid(row=8, column=0, columnspan=3, sticky='w', padx=6, pady=(0, 4))
     for i, (label, var) in enumerate((("Search sentences file", v_a_probe_file),
-                                      ("Unseen sentences file", v_a_hold_file))):
+                                      ("XTTS validation sentences", v_a_hold_file),
+                                      ("Audio selection sentences", v_a_audio_hold_file))):
         tk.Label(sent, text=label).grid(row=i, column=0, sticky='w')
         tk.Entry(sent, textvariable=var, width=46).grid(row=i, column=1, sticky='w', padx=4)
         tk.Button(sent, text="Browse", width=8,
                   command=lambda v=var: browse_file(v, [("Text", "*.txt"), ("All", "*.*")])
                   ).grid(row=i, column=2, sticky='w')
-    tk.Label(sent, text="Optional, one sentence per line (# lines skipped). Native search uses two; "
-                        "audio fidelity selects three and fills from built-ins if needed. Lines from "
-                        "your own script make the search and the hold-out speak like it.",
+    tk.Label(sent, text="Optional, one sentence per line. Fidelity uses three separate sentences "
+                        "to select audio effects and reserves another for the final check.",
              fg='grey', font=("Arial", 8), justify='left', wraplength=560).grid(
-        row=2, column=0, columnspan=3, sticky='w')
+        row=3, column=0, columnspan=3, sticky='w')
     console = add_console(foot, 0)
 
     def _check_budgets():
@@ -2460,7 +2489,8 @@ def tab_auto(nb):
         if v_a_hist.get():
             cmd += ['--keep-preset-history']
         for option, var in (('--probe-text-file', v_a_probe_file),
-                            ('--holdout-text-file', v_a_hold_file)):
+                            ('--holdout-text-file', v_a_hold_file),
+                            ('--audio-holdout-file', v_a_audio_hold_file)):
             path = var.get().strip()
             if path:
                 if not os.path.isfile(path):
@@ -3153,12 +3183,14 @@ def tab_extract(nb):
     def _speaker_numbers():
         return ','.join(re.findall(r'\d+', v_speaker.get().split('(')[0]))
 
+    speaker_samples = {}      # voice number -> its listening sample, from speakers.json
+
     def play_speaker():
         numbers = _speaker_numbers().split(',')
         if not numbers[0] or not v_profile.get():
             log(console, "[INFO] Run Who speaks? first, then choose a voice."); return
-        play_toggle(os.path.join(os.path.dirname(v_profile.get()), f'speaker_{numbers[0]}.wav'),
-                    btn_play_speaker)
+        name = speaker_samples.get(int(numbers[0]), f'speaker_{numbers[0]}_listen.wav')
+        play_toggle(os.path.join(os.path.dirname(v_profile.get()), name), btn_play_speaker)
     btn_play_speaker = tk.Button(frm_voice, text="> Play", command=play_speaker,
                                  bg='#1a6b9e', fg='white')
     btn_play_speaker.pack(side='left', padx=4)
@@ -3169,6 +3201,7 @@ def tab_extract(nb):
 
     def _forget_voices(*_):
         v_speaker.set(''); v_profile.set(''); cb_speaker['values'] = []
+        speaker_samples.clear()
     v_input.trace_add('write', _forget_voices)
 
     def _on_speakers_line(text):
@@ -3182,15 +3215,19 @@ def tab_extract(nb):
         except (OSError, ValueError, KeyError) as exc:
             log(console, f"[ERR] {path}: {exc}"); return
         v_profile.set(path)
+        speaker_samples.clear()
         values = []
         for voice in voices:
+            # speakers.json names each sample; profiles before 3.11.1 used speaker_N.wav
+            speaker_samples[voice['number']] = voice.get('sample') or f"speaker_{voice['number']}.wav"
             seconds = int(round(voice['seconds']))
             length = f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
             f0 = f", {voice['median_f0']:.0f} Hz" if voice.get('median_f0') else ''
             values.append(f"{voice['number']}  ({length}{f0}{', minor' if voice.get('minor') else ''})")
         cb_speaker['values'] = values
         v_speaker.set('')
-        log(console, "[*] Listen to each voice with > Play, then choose the one to keep.")
+        log(console, "[*] Listen to each voice with > Play, then choose the one to keep. "
+                     "The samples are for listening only: to clone, Separate the voice and curate that.")
 
     # console
     console = add_console(foot, 0)

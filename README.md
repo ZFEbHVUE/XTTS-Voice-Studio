@@ -31,6 +31,15 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.11.1 — ChatGPT's cloning fix, reviewed and completed.** The generator takes explicit
+roles (`--voice N FILES`, `--ambient`, `--sound`) and can render 2 to 5 takes of
+each sentence and keep the one closest to the voice (**Takes per phrase**). The
+optimiser, the comparator and the generator send XTTS the same text. In fidelity
+mode the effects are chosen on sentences of their own. The generator checks the
+voices of a script before it loads the model. Curation, pipeline and generator
+warn when a reference is a Who speaks? listening sample, now named
+`speaker_N_listen.wav`, or holds less than 15 s of speech.
+
 **3.11.0 — Who speaks? and keep one voice.** [Vox] finds the voices of a
 recording and writes a sample of each; choose one by ear and Separate keeps
 its whole phrases, with a threshold calibrated on the recording and doubt sent
@@ -682,10 +691,34 @@ XTTS-Voice-Studio/
 Generates guided meditation audio from a text script with pause markers and voice blocks.
 
 - Per-voice rows with multi-reference browse (several WAV files per voice,
-  separated by `;` — file names with spaces are fine)
+  separated by `;` — file names with spaces are fine). An empty row keeps its
+  number, so voice 3 stays voice 3; removing a row renumbers the ones below
 - `+ Add voice` button
 - Ambient music and punctual sound cue inputs
 - MP3/FLAC/OGG output options
+- **Takes per phrase** (`--voice-takes 1..5`, saved in `.med` projects). With 1,
+  the usual render. With 2 to 5, each sentence is rendered with the preset seed,
+  then seed + 1, + 2…, after the `[]` chain, and a take replaces the first only
+  if its ECAPA cosine to the voice's references is at least 0.02 higher, Whisper
+  (small, on the CPU) hears the expected language, its word error rate is no
+  worse and its ASR score drops by 0.03 at most. Sampled decoding only; 2 to 5
+  times the render time. Heuristic margins: listen
+- **Presets with their references**: inserting a preset whose reference files
+  moved asks where each one is, in order, or cancels the insertion
+- **Checked before rendering**: a script that switches to a voice without a
+  reference file stops before the model loads, with the voice to fill. Each
+  voice also gets a warning when its references are a Who speaks? listening
+  sample or hold less than 15 s of speech
+
+The GUI runs the generator with explicit roles, which the command line takes
+too; the older positional form, which guessed roles from folder names, still
+works:
+
+```bash
+python guided_meditation_generator_v23.py prompt.txt out.wav \
+  --voice 1 her_1.wav her_2.wav --voice 2 him.wav \
+  --ambient rain.wav --sound bowl.wav --voice-takes 3
+```
 
 ### The insert bar writes at the caret
 
@@ -760,7 +793,7 @@ Options (the safeguards below them are always on):
 | Re-curate | `--recurate` | Curate again although `<ref>_curated.wav` exists; otherwise it is reused and Keep s does not apply |
 | Conditioning budget | `--cond-budget 34` | Generations for the conditioning search |
 | Chunk lengths, Max reference s, Reference lengths to test | `--gpt-chunks "4 6 8 10"`, `--max-ref-len 30`, `--max-ref-lens "20 30 45"` | Conditioning candidates |
-| Search sentences file, Unseen sentences file | `--probe-text-file`, `--holdout-text-file` | One sentence per line, the first two used: search and hold-out on lines of your own script instead of the built-in sentences |
+| Search sentences file, XTTS validation sentences, Audio selection sentences | `--probe-text-file`, `--holdout-text-file`, `--audio-holdout-file` | One sentence per line, `#` starts a comment as in a script, and blocks on the line are dropped: search and validation of `{}` on lines of your own script instead of the built-in sentences, and the sentences that choose the `[]` effects |
 | Number of search sentences (CLI only) | `--probe-texts 2` | More sentences, lower noise bar (the auto budgets count two) |
 | Adoption risk (CLI only) | `--adopt-alpha 0.05` | Chance per stage of adopting pure noise; `1` = old "any gain wins" |
 
@@ -891,11 +924,13 @@ For a cloning reference, the best way to take one person out of an interview,
 a show or a conversation. No pitch threshold, no solo example to find first.
 
 1. **[?] Who speaks?** (`--speakers`) finds the voices and writes a sample of
-   each, `speaker_1.wav`, `speaker_2.wav`… (about 10 s of its most typical
-   phrases), with `speakers.json`, in `<source name>_speakers/` next to the
-   output (next to the source when there is no output yet). The console and the
-   **Voice to keep** list show each voice's speech time and median F0; voice 1
-   is the one that speaks most. Listen with **> Play**.
+   each, `speaker_1_listen.wav`, `speaker_2_listen.wav`… (about 10 s of its
+   most typical phrases), with `speakers.json`, in `<source name>_speakers/`
+   next to the output (next to the source when there is no output yet). The
+   console and the **Voice to keep** list show each voice's speech time and
+   median F0; voice 1 is the one that speaks most. Listen with **> Play**.
+   **The samples are for listening only**: 10 s is too short to clone from.
+   Clone from the output of step 3, curated.
 2. Choose the voice. When two samples are the same person (one speaker can be
    split by a change of microphone or tone), choose both: `1,3`.
 3. **> Separate** (`--speaker 1`) keeps that voice. The output holds only its
@@ -1696,7 +1731,9 @@ choose:
   better. The input `[]` and a neutral block (effects off) are scored as they
   stand and compete with it.
 - **Up to three finalists** (`--audio-finalists`) are checked on **three** other
-  sentences, against the tone fit, for a paired gain above `--audio-min-gain`
+  sentences (since 3.11.1 from a set of their own, `--audio-holdout-file` or
+  the built-in audio-selection sentences, never one already used to search or
+  validate the `{}` block), against the tone fit, for a paired gain above `--audio-min-gain`
   and one standard error, with guards on identity, word error rate, ASR score,
   detected language and clipping. The one with the largest paired gain is
   delivered; otherwise the tone fit. No early stop: the finalists are the

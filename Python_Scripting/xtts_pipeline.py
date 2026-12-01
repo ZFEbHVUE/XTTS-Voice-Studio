@@ -54,6 +54,7 @@ import shlex
 import tempfile
 import time
 from xtts_settings import parse_block, validate
+from reference_checks import reference_notes
 import subprocess
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -410,6 +411,7 @@ def main():
     p.add_argument('--unseen-text', help='Optional independent sentence for the final Comparator check')
     p.add_argument('--probe-text-file', help='Custom search sentences, one per line')
     p.add_argument('--holdout-text-file', help='Custom unseen sentences, one per line')
+    p.add_argument('--audio-holdout-file', help='Separate sentences for selecting the audio effects, one per line')
     p.add_argument('--w-accent', type=float, default=0.6)
     p.add_argument('--w-identity', type=float, default=0.4)
     p.add_argument('--keep-seconds', type=float, default=45.0, help='Curated reference length (default: 45)')
@@ -551,6 +553,8 @@ def main():
         if several:
             print("[*] " + f"{len(files)} clips of one speaker: "
                   + ', '.join(os.path.basename(x) for x in files))
+        for note in reference_notes(files):
+            print(f"[!] {note}")
 
         # ── 1. Curation ───────────────────────────────────────────────────────
         curation = dict(file=ref, status='skipped (--no-curate)')
@@ -569,7 +573,7 @@ def main():
                     curation['status'] = 'existing files reused (--recurate to redo)'
                 else:
                     cmd = [py, S('curate_reference.py'), *files, '--outputs', *outputs,
-                           '--keep-seconds', str(args.keep_seconds)]
+                           '--keep-seconds', str(args.keep_seconds), '--no-reference-notes']
                     if args.device:
                         cmd += ['--device', args.device]
                     rc, _out = run_stream(cmd, f'V{n} 1/4 CURATE')
@@ -610,12 +614,18 @@ def main():
                 curation['status'] = 'existing file reused (--recurate to redo)'
             else:
                 cmd = [py, S('curate_reference.py'), ref, '-o', work,
-                       '--keep-seconds', str(args.keep_seconds)]
+                       '--keep-seconds', str(args.keep_seconds), '--no-reference-notes']
                 if args.device:
                     cmd += ['--device', args.device]
                 rc, _out = run_stream(cmd, f'V{n} 1/4 CURATE')
                 if rc != 0 or not os.path.exists(work):
                     sys.exit(f"[ERR] Curation failed for voice {n}")
+        if not args.no_curate:
+            # What the curation kept: a long source can still leave little.
+            kept = reference_notes(clips if several else [work])
+            for note in kept:
+                if note.startswith('Only'):
+                    print(f"[!] After curation: {note}")
 
         # ── 2. Analysis (priors) ──────────────────────────────────────────────
         cmd = [py, S('voice_analyser.py'), '--f0-engine', args.f0_engine,
@@ -746,7 +756,8 @@ def main():
                '--whisper-model', args.whisper_model]
         if args.text:
             cmd += ['--text', args.text]
-        if args.holdout_text_file:
+        if args.holdout_text_file and not (args.audio_holdout_file or
+                (args.optimise_audio != 'none' and args.audio_objective == 'fidelity')):
             with open(args.holdout_text_file, encoding='utf-8-sig') as handle:
                 candidates = [line.strip() for line in handle if line.strip() and not line.lstrip().startswith('#')]
             chosen = next((t for t in candidates if t.casefold() != (args.text or '').strip().casefold()), None)
@@ -774,8 +785,9 @@ def main():
                 # The [] search judges the final clone with the same second term
                 # as the {} search: ECAPA cannot see most effects.
                 shared += ['--objective', args.objective]
-            if args.holdout_text_file:
-                shared += ['--audio-holdout-file', args.holdout_text_file]
+            selection_file = args.audio_holdout_file or args.holdout_text_file
+            if selection_file:
+                shared += ['--audio-holdout-file', selection_file]
             if args.audio_objective == 'fidelity':
                 history = list(dict.fromkeys(_opt.get('search_texts', [])
                     + _opt.get('conditioning_texts', []) + _opt.get('holdout_texts', [])))

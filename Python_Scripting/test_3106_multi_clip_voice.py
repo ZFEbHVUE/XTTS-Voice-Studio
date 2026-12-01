@@ -396,7 +396,7 @@ class PipelineTests(unittest.TestCase):
         out = self.run_pipeline('--voice', *self.clips, 'FR')
         curate = self.tool('curate_reference.py')
         curated = [str(self.dir / f'{n}_curated.wav') for n in 'abc']
-        self.assertEqual(curate[2:], [*self.clips, '--outputs', *curated, '--keep-seconds', '45.0'])
+        self.assertEqual(curate[2:], [*self.clips, '--outputs', *curated, '--keep-seconds', '45.0', '--no-reference-notes'])
         self.assertIn('1 clip(s) dropped by the curation', out)
         joined = str(self.dir / 'a_clips.wav')
         self.assertEqual(self.tool('voice_analyser.py')[-2:], [joined, 'FR'])

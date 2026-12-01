@@ -49,6 +49,7 @@ except Exception:
 import argparse
 import hashlib
 import json
+from text_alignment import script_prose, spoken_text
 from xtts_settings import parse_block, format_block, validate
 import itertools
 import os
@@ -155,21 +156,14 @@ def format_xtts_block(seed, p):
 
 def read_text(args, lang="en"):
     if args.text_file and os.path.exists(args.text_file):
-        with open(args.text_file, encoding="utf-8") as fh:
-            raw = fh.read()
-        lines = []
-        for ln in raw.splitlines():
-            s = ln.strip()
-            if not s or s.startswith("{") or s.startswith("["):
-                continue
-            s = re.sub(r"\[[^\]]*\]", " ", s).strip()
-            if s:
-                lines.append(s)
-        t = " ".join(lines).strip()
-        if t:
-            return t
+        with open(args.text_file, encoding="utf-8-sig") as fh:
+            text = script_prose(fh.read())
+        if text:
+            return text
     if args.text:
-        return args.text
+        text = script_prose(args.text)
+        if text:
+            return text
     from probe_texts import default_text as _dt
     return _dt(lang)
 
@@ -749,7 +743,7 @@ def main():
     from probe_texts import supported as _supported
     def custom_sentences(path):
         with open(path, encoding='utf-8-sig') as handle:
-            result = [line.strip() for line in handle if line.strip() and not line.lstrip().startswith('#')]
+            result = [prose for line in handle if (prose := script_prose(line))]
         if not result:
             raise ValueError(f"No sentences in {path}")
         return result
@@ -774,9 +768,15 @@ def main():
     n_probe = max(1, min(5, args.probe_texts))
     probe_texts = PROBES[:n_probe]
     cond_probe_texts = PROBES[:max(1, min(2, args.cond_probe_texts))]
-    holdout_texts = [] if args.no_holdout else [
-        t for t in HOLDOUT if t.strip().casefold() not in
-        {q.strip().casefold() for q in probe_texts}][:max(1, min(3, args.holdout_texts))]
+    used_texts = {spoken_text(t).casefold() for t in probe_texts + cond_probe_texts}
+    holdout_texts = []
+    for sentence in HOLDOUT:
+        key = spoken_text(sentence).casefold()
+        if key and key not in used_texts:
+            holdout_texts.append(sentence)
+            used_texts.add(key)
+        if len(holdout_texts) >= max(1, min(3, args.holdout_texts)):
+            break
     if not args.no_holdout and not holdout_texts:
         ap.error("Hold-out sentences must differ from search sentences")
     if args.budget < len(probe_texts):
@@ -983,7 +983,7 @@ def main():
                 counter[0] += 1
                 wav = os.path.join(tmpdir, f"{phase}_{counter[0]}_{len(score_cache)}.wav")
                 XC.generate(
-                    model, txt, lang, latents, wav,
+                    model, spoken_text(txt), lang, latents, wav,
                     temperature=float(prm["temp"]),
                     length_penalty=float(prm.get("len_pen", 1.0)),
                     repetition_penalty=float(prm["rep_pen"]),
@@ -1009,7 +1009,7 @@ def main():
                     ps, ident, second = seen["ps"], seen["ident"], seen["second"]
                     same.append(seen["label"])
                 else:
-                    ps = pron.score(wav, lang=lang, target_text=txt)
+                    ps = pron.score(wav, lang=lang, target_text=spoken_text(txt))
                     ident = enc.cosine(ref_emb, enc.embed(wav))
                     # The second term of the objective, whichever it is. A file whose
                     # timbre cannot be measured keeps its identity score rather than

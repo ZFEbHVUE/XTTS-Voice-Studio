@@ -240,7 +240,7 @@ class PipelineTests(unittest.TestCase):
             Path(folder, 'speaker_7.wav').write_bytes(b'old')
             log = self.run_main(source, '--speakers', '--device', 'cpu')
             self.assertIn(f'SPEAKERS_JSON={folder}/speakers.json', log)
-            self.assertEqual(sorted(os.listdir(folder)), ['speaker_1.wav', 'speaker_2.wav', 'speakers.json'])
+            self.assertEqual(sorted(os.listdir(folder)), ['speaker_1_listen.wav', 'speaker_2_listen.wav', 'speakers.json'])
             profile = json.loads(Path(folder, 'speakers.json').read_text())
             self.assertEqual(profile['speakers'][0]['median_f0'], 210.)
             target = next(s['number'] for s in profile['speakers'] if s['seconds'] > 10)

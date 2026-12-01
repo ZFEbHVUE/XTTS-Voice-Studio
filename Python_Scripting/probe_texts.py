@@ -65,6 +65,37 @@ _HOLDOUT = {
 
 _WARNED = set()
 
+# Only for selecting post-processing. Native XTTS search and its own hold-outs
+# draw from different pools, and the last diagnostic has its own sentences.
+_AUDIO_SELECTION = {
+    'fr': ["J'ai laissé mes clés sur la petite table près de la fenêtre.",
+           "Tu te souviens du chemin que nous avons pris dimanche matin ?",
+           "Prends le temps de poser les pieds et de sentir le sol sous tes talons."],
+    'en': ["I left my keys on the little table by the window.",
+           "Do you remember the path we took on Sunday morning?",
+           "Take a moment to set your feet down and feel the floor beneath your heels."],
+    'de': ["Meine Schlüssel liegen auf dem kleinen Tisch am Fenster.",
+           "Erinnerst du dich an den Weg, den wir am Sonntagmorgen genommen haben?",
+           "Stell die Füße in Ruhe ab und spüre den Boden unter deinen Fersen."],
+    'es': ["Dejé las llaves en la mesita junto a la ventana.",
+           "¿Te acuerdas del camino que tomamos el domingo por la mañana?",
+           "Apoya los pies despacio y siente el suelo bajo los talones."],
+    'it': ["Ho lasciato le chiavi sul tavolino vicino alla finestra.",
+           "Ti ricordi il sentiero che abbiamo preso domenica mattina?",
+           "Appoggia i piedi con calma e senti il pavimento sotto i talloni."],
+    'pt': ["Deixei as chaves na mesinha junto à janela.",
+           "Lembras-te do caminho que seguimos no domingo de manhã?",
+           "Pousa os pés devagar e sente o chão debaixo dos calcanhares."],
+    'nl': ["Ik heb mijn sleutels op het tafeltje bij het raam laten liggen.",
+           "Weet je nog welke weg we zondagochtend hebben genomen?",
+           "Zet je voeten rustig neer en voel de vloer onder je hielen."],
+}
+
+
+def audio_selection_texts(lang):
+    return list(_resolve(_AUDIO_SELECTION, lang, 'audio-selection sentences'))
+
+
 # Reserved for the new fidelity check: never used by the native search or by
 # the post-processing shortlist's built-in selection pool.
 _FINAL = {

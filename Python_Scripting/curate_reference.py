@@ -341,6 +341,9 @@ def main():
     p.add_argument('--min-score', default='auto',
                    help="Coherence threshold: 'auto' (median−MAD) or a float in [-1,1]")
     p.add_argument('--device', default=None, help='cpu or cuda (default: auto)')
+    p.add_argument('--no-reference-notes', action='store_true',
+                   help='Do not warn about short references or listening samples '
+                        '(the pipeline prints these itself)')
     args = p.parse_args()
 
     for r in args.refs:
@@ -350,6 +353,10 @@ def main():
     print("=" * 60)
     print("  Reference curation by ECAPA coherence")
     print("=" * 60)
+    if not args.no_reference_notes:
+        from reference_checks import reference_notes
+        for note in reference_notes(args.refs):
+            print(f"[!] {note}")
     if args.outputs is not None and len(args.outputs) != len(args.refs):
         p.error('--outputs needs one output per reference')
     result = curate(args.refs, args.out, keep_seconds=args.keep_seconds,

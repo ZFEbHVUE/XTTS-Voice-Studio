@@ -11,6 +11,80 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.1 — 2026-12-01 — ChatGPT's cloning fix, reviewed and completed
+
+ChatGPT wrote a fix on 3.11.0 (`XTTS-Voice-Studio_correctif_clonage.zip`) after
+a voice, "Mo", stayed hard to recognise on new sentences: ECAPA 0.43 and 0.37
+on its two control sentences. Its report gives the cause without naming it: Mo
+was cloned from `vendredi_speakers/speaker_1_curated.wav`, 8.87 s, curated from
+`speaker_1.wav`, the 10 s **listening sample** that Who speaks? writes, not from
+the 13 minutes of that voice that Separate extracts. The fix is kept, all 691
+tests (675 of 3.11.0, 16 of ChatGPT) pass with it, and 3.11.1 adds what makes
+that mistake visible.
+
+### From ChatGPT's fix
+
+- Generator: explicit roles, `--voice N FILES` (repeat per voice),
+  `--ambient FILE`, `--sound FILE`, used by [Gen]. The older positional form
+  guessed a file's role from its folder, so a reference on the desktop could be
+  taken for something else; it still works. An empty voice row keeps its
+  number, removing a row renumbers the others, and `.med` projects keep empty
+  rows.
+- **Takes per phrase** (`--voice-takes 1..5`, `voice_takes.py`): 2 to 5 sampled
+  takes of each sentence, the preset seed then seed + 1, + 2..., scored after
+  the `[]` chain; a take replaces the first when its ECAPA cosine to the mean of
+  the voice's references is at least 0.02 higher, Whisper small hears the
+  expected language with a word error rate no worse and an ASR score at most
+  0.03 lower. If the scorers cannot load, single takes. Default 1.
+- Inserting a preset whose reference files moved asks for each file in order,
+  or cancels; inserting over other references asks first.
+- `text_alignment.spoken_text`: the optimiser, the comparator and the generator
+  send XTTS the same text, pitch marks removed and final `.!?` dropped as the
+  generator always did. `script_prose` reads sentence files and test texts:
+  blocks on a line are dropped and `#` starts a comment, as in a script.
+- Fidelity: the three sentences that choose the `[]` effects come from
+  `--audio-holdout-file` ([Auto] **Audio selection sentences**) or a new
+  built-in set (`probe_texts.audio_selection_texts`, 7 languages), never from
+  the sentences that searched or validated the `{}` block. ChatGPT found all
+  three of Mo's already used there.
+- Pitch marks are removed before the script's comments are read: `{F#4}` lost
+  its `#4}`. Each render uses its own temporary file instead of
+  `/tmp/temp_tts_v23.wav`.
+
+### Added in 3.11.1
+
+- `reference_checks.py`: a warning, never an error, when a voice's references
+  are a Who speaks? listening sample (or a file curated from one) or hold less
+  than 15 s. Printed by `curate_reference.py` (`--no-reference-notes` when the
+  pipeline runs it), by the pipeline before curation and after it ("After
+  curation: Only ... s"), and by the generator for each voice.
+- Who speaks? samples are now `speaker_N_listen.wav`, and the console and
+  [Vox] say they are for listening only. [Vox] plays the sample named in
+  `speakers.json`, so 3.11.0 profiles (`speaker_N.wav`) still play.
+- Generator: `ScriptError`. A script that switches to a voice without
+  references stops **before the model loads**, with the voice to fill;
+  ChatGPT's version stopped when the render reached it, possibly minutes in.
+  The command line prints `[ERR] ...`, without a traceback.
+
+### Note
+
+- The optimiser and the comparator no longer send the final punctuation: a
+  search run before 3.11.1 and one after do not render the same audio for the
+  same seed. Presets stay valid.
+- Not committed: ChatGPT's `LIRE-MOI_CLONAGE.md` (French). Its content is here
+  and in the README.
+
+### Tests
+
+- `test_voice_take_regressions.py` (ChatGPT, 16 tests) and its one-line update
+  of `test_holdout_report_regressions.py`.
+- `test_3111_cloning_fix.py` (10 tests): listening samples, notes, curation and
+  pipeline warnings, voices of a script, the stop before the model loads, the
+  command-line message, sample names in [Vox], old profiles included.
+- Updated: `test_3106_multi_clip_voice.py` (the curation command ends with
+  `--no-reference-notes`), `test_3110_speaker_select.py` (sample names).
+- Full suite: 701 tests, OK in both environments (TTS 0.22.0 and coqui-tts 0.28).
+
 ## 3.11.0 — 2026-11-21 — Who speaks? and keep one voice, whole phrases
 
 Seen on optiplex: [Vox] with `--method f0` gave poor results on a recording

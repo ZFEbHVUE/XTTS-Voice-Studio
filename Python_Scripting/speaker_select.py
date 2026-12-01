@@ -291,6 +291,12 @@ def source_identity(path):
                 mtime=round(float(status.st_mtime), 3))
 
 
+def sample_name(number):
+    """The listening sample of a voice. "_listen" because it is about 10 s,
+    too short to clone from (3.11.1; speaker_N.wav before)."""
+    return f'speaker_{int(number)}_listen.wav'
+
+
 def write_profile(path, source, settings, voices, cuts=()):
     body = dict(
         version=PROFILE_VERSION, encoder=ENCODER_NAME, source=source_identity(source),
@@ -300,7 +306,7 @@ def write_profile(path, source, settings, voices, cuts=()):
                        phrases=v['phrases'], windows=v['windows'],
                        median_f0=None if v['median_f0'] is None else round(v['median_f0'], 1),
                        self_score=round(v['self_score'], 4), minor=bool(v['minor']),
-                       sample=f"speaker_{v['number']}.wav",
+                       sample=sample_name(v['number']),
                        centroid=[float(x) for x in v['centroid']])
                   for v in voices])
     folder = os.path.dirname(os.path.abspath(path))
