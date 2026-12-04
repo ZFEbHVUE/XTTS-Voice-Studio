@@ -11,6 +11,51 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.2 — 2026-12-04 — Brainwave Studio: levels that move during a segment
+
+Asked for: two values for Beat level, the second switched on by a box, and the
+level going from one to the other over the segment, as a ramp or with another
+shape; the same for the music; stored in the segments.
+
+### Added
+
+- **Second level** under Beat level and under Music level, and next to the
+  global music level of the session panel: a second value (dB) and a shape,
+  `ramp`, `triangle`, `gaussian`, `high-pass` or `low-pass`. Ramp goes from
+  the first value to the second; triangle and gaussian rise from the second
+  to the first at mid-segment and back; high-pass rises from the second to the
+  first and holds it, low-pass holds the first and falls to the second, drawn
+  like a first-order Bode plot (flat, knee at mid-segment, straight slope in
+  dB). Curves are computed in dB.
+- Segments and `.seg` files carry `tone_level2`/`tone_shape`,
+  `music_level2`/`music_shape` and `global_level2`/`global_shape`, written only
+  when set; `validate_segment` checks them. Segment lines show
+  `beat -12/-30dB tri`.
+- The three renders apply them: the single-segment preview (`render`), Play
+  session (`build_session`) and the streamed export (`stream_session`, block
+  by block at each block's position in the segment). The global music level
+  follows each segment's curve and glides across crossfades from one curve to
+  the next. Drone and noise ticked under `also:` follow the moving beat level.
+- Headroom of the streamed export counts each level at its peak.
+- Apply and Apply to all write the global second level; Update keeps it;
+  Remove global removes it with the level. Play with Loop squeezes a shape into
+  its 12 s preview and says so.
+
+### Checked
+
+- Without a second level, `render`, `build_session`, `stream_session` (the
+  WAV) and the global music gain are bit-identical to 3.11.1 on a three-segment
+  session with drone, noise, ducking, rotation, segment music and global music.
+
+### Tests
+
+- `test_3112_level_shapes.py` (18 tests): the five shapes, the Bode mirror,
+  inverted shapes, zero levels, validation, `.seg` round trip, the curve
+  across stream blocks, stream and in-memory renders agreeing, the preview,
+  the global gain and its glide, headroom of a rising level, and in the GUI
+  the panel rows, Play, the global row with Apply / Apply to all / Update /
+  Remove global, and Save / Load.
+
 ## 3.11.1 — 2026-12-01 — ChatGPT's cloning fix, reviewed and completed
 
 ChatGPT wrote a fix on 3.11.0 (`XTTS-Voice-Studio_correctif_clonage.zip`) after

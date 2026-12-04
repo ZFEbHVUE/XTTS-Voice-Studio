@@ -149,11 +149,61 @@ bina | 400Hz | 6.0Hz | 600s
 ## Levels
 
 Beat, per-segment music and global music all run from **0 to −80 dB**, with a
-numeric entry beside each slider for exact values.
+numeric entry beside each slider for exact values. Each can also move during its segment
+(see *Second level and shape* below).
 
 Why −80 and not −100: a 16-bit WAV has its noise floor at −96 dBFS, so below
 about −90 the signal no longer exists in the file. −80 is already inaudible
 while remaining representable.
+
+### Second level and shape
+
+Beat level, Music level and the global music under a segment can each **move
+during the segment** instead of staying put. Tick **Second level** under the
+slider, set the second value and choose the shape:
+
+| Shape | Over the segment (first value = the slider above) |
+|---|---|
+| `ramp` | first -> second, a straight line in dB (rising or falling) |
+| `triangle` | second -> first at mid-segment -> second |
+| `gaussian` | the same, bell-shaped (sigma = 1/6 of the segment) |
+| `high-pass` | second, rising to first by mid-segment, then held |
+| `low-pass` | first, held to mid-segment, then down to second |
+
+High- and low-pass are drawn like the Bode plot of a first-order filter, with
+time standing for log-frequency: a flat part, a knee at mid-segment, a straight
+slope in dB. Every curve is computed in dB, so a ramp sounds even rather than
+sagging. A second value above the first turns the shape over (a triangle
+becomes a dip). Unticked, the level is constant, as before.
+
+The label beside the row says what will happen (`triangle: -30 -> -12 -> -30 dB`)
+and the segment's line shows both values and the shape (`beat -12/-30dB tri`,
+`music bed.wav -6/-24dB lp`). In the `.seg` each level gets two optional keys,
+written only when the second level is on:
+
+```python
+{"mode": "binaural", "carrier": 200, "beat": 6, "duration": 300,
+ "tone_level": 0.251, "tone_level2": 0.0316, "tone_shape": 'triangle',
+ "music": 'Global/bed.flac', "music_level": 0.5, "music_level2": 0.063, "music_shape": 'low-pass',
+ "global_level": 0.5, "global_level2": 0.1, "global_shape": 'high-pass'}
+```
+
+**Global music.** The row under *Set GLOBAL music* holds the second level of
+the global music under a segment. Like the level itself it is written by
+**Apply** (the selected segment) and **Apply to all** (every segment, unticked:
+removed from every segment). The session level, used by segments without a
+level of their own, stays one constant value. Across a crossfade the level
+glides from where the previous segment's curve is to where the next one's is.
+
+**Drone and noise** ticked under `also:` follow the moving beat level too.
+
+**Previews.** *Play session*, *Generate audio* and *Export* run each shape over
+the whole segment. *Play* runs it over what it renders: with **Loop (preview)**
+that is 12 s, so the shape is squeezed into the preview (the status bar says
+so) -- quick to judge, but not the real timing.
+
+**Headroom.** A level that rises during its segment is counted at its peak, so
+the export stays inside full scale.
 
 ### Why the beat sits far below the music
 

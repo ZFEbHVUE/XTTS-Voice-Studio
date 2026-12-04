@@ -153,6 +153,98 @@ def parse_session_options(text):
     return {}
 
 
+# ── Level shapes (3.11.2) ────────────────────────────────────────────────────
+# A level may move during its segment: a second value, and the shape that
+# leads from one to the other. Beat level, the segment's own music and the
+# global music under the segment each have their own pair. Without a second
+# value the level stays constant, as it always did.
+#
+#   ramp       first -> second, a straight line in dB
+#   triangle   second -> first at mid-segment -> second
+#   gaussian   the same, bell-shaped (sigma = 1/6 of the segment)
+#   high-pass  second, rising to first by mid-segment, then held there
+#   low-pass   first, held to mid-segment, then down to second
+#
+# High- and low-pass are drawn like the Bode plot of a first-order filter with
+# time standing for log-frequency: a flat part, a knee at mid-segment, a
+# straight slope in dB. The curves are computed in dB, so a ramp sounds even.
+LEVEL_SHAPES = ("ramp", "triangle", "gaussian", "high-pass", "low-pass")
+LEVEL_SHAPE_ABBR = {"ramp": "ramp", "triangle": "tri", "gaussian": "gauss",
+                    "high-pass": "hp", "low-pass": "lp"}
+# (first value, second value, shape) keys of each level in a segment
+LEVEL_KEYS = {"tone": ("tone_level", "tone_level2", "tone_shape"),
+              "music": ("music_level", "music_level2", "music_shape"),
+              "global": ("global_level", "global_level2", "global_shape")}
+_LEVEL_FLOOR = 1e-6          # -120 dB: what a level of 0 becomes in a dB curve
+_GAUSS_SIGMA = 1.0 / 6.0
+_BODE_SLOPE = 12.0           # sharpness of the high-/low-pass knee
+
+
+def shape_weight(shape, t):
+    """Weight of the FIRST value at t in [0, 1] (1: first, 0: second)."""
+    t = np.clip(np.asarray(t, dtype=float), 0.0, 1.0)
+    if shape == "ramp":
+        return 1.0 - t
+    if shape == "triangle":
+        return 1.0 - np.abs(2.0 * t - 1.0)
+    if shape == "gaussian":
+        edge = math.exp(-0.5 * (0.5 / _GAUSS_SIGMA) ** 2)
+        return (np.exp(-0.5 * ((t - 0.5) / _GAUSS_SIGMA) ** 2) - edge) / (1.0 - edge)
+    if shape in ("high-pass", "low-pass"):
+        x = t if shape == "low-pass" else 1.0 - t
+        k = _BODE_SLOPE
+        lo, hi = np.logaddexp(0.0, -k * 0.5), np.logaddexp(0.0, k * 0.5)
+        return 1.0 - (np.logaddexp(0.0, k * (x - 0.5)) - lo) / (hi - lo)
+    raise ValueError(f"unknown level shape {shape!r} (expected one of {', '.join(LEVEL_SHAPES)})")
+
+
+def level_curve(first, second, shape, n, positions):
+    """Linear gains at sample `positions` of a segment of n samples, moving
+    from `first` to `second` along `shape`, interpolated in dB."""
+    positions = np.asarray(positions, dtype=float)
+    if second is None:
+        return np.full(positions.shape, float(first))
+    w = shape_weight(shape or "ramp", positions / max(n - 1, 1))
+    d1 = 20.0 * math.log10(max(float(first), _LEVEL_FLOOR))
+    d2 = 20.0 * math.log10(max(float(second), _LEVEL_FLOOR))
+    return 10.0 ** ((d2 + (d1 - d2) * w) / 20.0)
+
+
+def segment_gain(seg, which, default, n, start=0, count=None):
+    """Gain of one level of a segment ("tone", "music" or "global") over its
+    samples [start, start+count), the segment being n samples long: a float
+    when the level does not move, one value per sample when it does."""
+    k1, k2, ks = LEVEL_KEYS[which]
+    first = seg.get(k1)
+    first = float(default if first is None else first)
+    if seg.get(k2) is None:
+        return first
+    count = n - start if count is None else count
+    return level_curve(first, float(seg[k2]), seg.get(ks) or "ramp", n,
+                       start + np.arange(count))
+
+
+def level_peak(seg, which, default):
+    """Highest gain a level reaches in the segment (headroom)."""
+    k1, k2, _ = LEVEL_KEYS[which]
+    first = seg.get(k1)
+    first = float(default if first is None else first)
+    return max(first, float(seg.get(k2) or 0.0))
+
+
+def level_shape_text(shape, d1, d2):
+    """What a level does over the segment, in words (dB values)."""
+    if shape == "ramp":
+        return f"{d1:.0f} -> {d2:.0f} dB"
+    if shape in ("triangle", "gaussian"):
+        return f"{d2:.0f} -> {d1:.0f} -> {d2:.0f} dB"
+    if shape == "high-pass":
+        return f"{d2:.0f} -> {d1:.0f} dB, then held"
+    if shape == "low-pass":
+        return f"{d1:.0f} held, then -> {d2:.0f} dB"
+    return f"{d1:.0f} dB"
+
+
 BANDS = {"Delta": 2.0, "Theta": 6.0, "Alpha": 10.0, "Beta": 18.0, "Gamma": 40.0}
 
 CHAKRAS = ["Root", "Sacral", "Plexus", "Heart", "Throat", "3rd eye", "Crown"]
@@ -987,6 +1079,21 @@ def validate_segment(seg):
         seg.pop("music", None)
         seg.pop("music_level", None)
         seg.pop("music_loop", None)
+        seg.pop("music_level2", None)
+        seg.pop("music_shape", None)
+    # Second value and shape of each level (3.11.2); without a second value
+    # the shape means nothing and is dropped.
+    for k1, k2, ks in LEVEL_KEYS.values():
+        if seg.get(k2) is None:
+            seg.pop(k2, None)
+            seg.pop(ks, None)
+            continue
+        seg[k2] = float(seg[k2])
+        if not np.isfinite(seg[k2]) or seg[k2] < 0:
+            raise ValueError(f"{k2} must be finite and nonnegative")
+        seg[ks] = seg.get(ks) or "ramp"
+        if seg[ks] not in LEVEL_SHAPES:
+            raise ValueError(f"{ks} must be one of {', '.join(LEVEL_SHAPES)}")
     for key in ('carrier', 'duration', 'tone_level', 'drone', 'noise', 'music_level',
                 'global_level', 'duck', 'rot_rpm', 'rot_depth', 'stereo_phase'):
         if key in seg:
@@ -1035,6 +1142,9 @@ def segments_to_text(segments, global_music=None, session=None):
                 parts.append(f'"{key}": {v:g}')
         if float(s.get("noise", 0.0)) > 0:
             parts.append(f'"noise_color": {s.get("noise_color", "pink")!r}')
+        if s.get("tone_level2") is not None:
+            parts.append(f'"tone_level2": {float(s["tone_level2"]):g}')
+            parts.append(f'"tone_shape": {s.get("tone_shape") or "ramp"!r}')
         for flag in ("level_drone", "level_noise"):
             if s.get(flag):
                 parts.append(f'"{flag}": True')
@@ -1046,6 +1156,9 @@ def segments_to_text(segments, global_music=None, session=None):
             parts.append(f'"bowl_name": {s["bowl_name"]!r}')
         if s.get("global_level") is not None:
             parts.append(f'"global_level": {float(s["global_level"]):g}')
+        if s.get("global_level2") is not None:
+            parts.append(f'"global_level2": {float(s["global_level2"]):g}')
+            parts.append(f'"global_shape": {s.get("global_shape") or "ramp"!r}')
         if s.get("bowl_modes"):
             mm = ", ".join(
                 "(" + ", ".join(f"{x!r}" if isinstance(x, str) else f"{x:g}"
@@ -1055,6 +1168,9 @@ def segments_to_text(segments, global_music=None, session=None):
         if s.get("music"):
             parts.append(f'"music": {music_to_portable(s["music"])!r}')
             parts.append(f'"music_level": {s.get("music_level", 0.25):g}')
+            if s.get("music_level2") is not None:
+                parts.append(f'"music_level2": {float(s["music_level2"]):g}')
+                parts.append(f'"music_shape": {s.get("music_shape") or "ramp"!r}')
             if s.get("music_loop", True) is False:
                 parts.append('"music_loop": False')
         lines.append("    {" + ", ".join(parts) + "},")
@@ -1306,6 +1422,15 @@ class ToneToolbox:
         m = min(len(a), len(b))
         return a[:m] + b[:m]
 
+    @staticmethod
+    def _gain(x, g):
+        """x times a gain: a float, or one value per sample from x's start
+        (a level with a shape, see segment_gain)."""
+        if np.ndim(g) == 0:
+            return x if float(g) == 1.0 else x * float(g)
+        m = min(len(x), len(g))
+        return x[:m] * np.asarray(g[:m])[:, None]
+
     def _global_gain(self, segments, xfade, level, start, m):
         """Level of the GLOBAL music for samples [start, start+m).
 
@@ -1314,21 +1439,43 @@ class ToneToolbox:
         the segments themselves blend, so a louder or quieter bed never jumps.
         """
         nx = self._n(xfade)
-        starts, levels, s0 = [], [], 0
+        starts, lens, s0 = [], [], 0
         for k, seg in enumerate(segments):
+            n = self._n(seg["duration"])
             starts.append(s0)
-            levels.append(float(seg.get("global_level", level)))
-            s0 += self._n(seg["duration"]) - (nx if k < len(segments) - 1 else 0)
+            lens.append(n)
+            s0 += n - (nx if k < len(segments) - 1 else 0)
         starts = np.asarray(starts)
-        levels = np.asarray(levels)
         idx = start + np.arange(m)
-        k = np.clip(np.searchsorted(starts, idx, side="right") - 1, 0, len(levels) - 1)
-        g = levels[k]
+        k = np.clip(np.searchsorted(starts, idx, side="right") - 1, 0, len(segments) - 1)
+
+        def at(j, positions):
+            # Segment j's global level at its own sample positions: constant,
+            # or moving along its shape (3.11.2).
+            seg = segments[j]
+            first = seg.get("global_level")
+            first = float(level if first is None else first)
+            if seg.get("global_level2") is None:
+                return np.full(len(positions), first)
+            return level_curve(first, float(seg["global_level2"]),
+                               seg.get("global_shape") or "ramp", lens[j], positions)
+
+        g = np.empty(m)
+        for j in np.unique(k):
+            sel = k == j
+            g[sel] = at(j, idx[sel] - starts[j])
         if nx > 0:
-            prev = np.maximum(k - 1, 0)
             frac = (idx - starts[k]) / float(nx)
             glide = (k > 0) & (frac < 1.0)
-            g = np.where(glide, levels[prev] + (levels[k] - levels[prev]) * frac, g)
+            if glide.any():
+                # Across the crossfade, from where the previous segment's level
+                # is to where this one's is, as before with constant levels.
+                prev, gi = k[glide] - 1, idx[glide]
+                gp = np.empty(len(gi))
+                for j in np.unique(prev):
+                    sel = prev == j
+                    gp[sel] = at(j, gi[sel] - starts[j])
+                g[glide] = gp + (g[glide] - gp) * frac[glide]
         return g
 
     def _crossfade_concat(self, parts, xfade):
@@ -1352,7 +1499,8 @@ class ToneToolbox:
                noise_color="pink", drone=0.0, fade=2.0, music=None, music_level=0.25,
                duck=0.0, tone_level=1.0, stereo_phase=0.0,
                rot_rpm=0.0, rot_depth=1.0,
-               level_drone=False, level_noise=False, bowl_modes=None, music_loop=True):
+               level_drone=False, level_noise=False, bowl_modes=None, music_loop=True,
+               tone_level2=None, tone_shape=None, music_level2=None, music_shape=None):
         gen = getattr(self, mode)
         kw = ({"duty": duty, "stereo_phase": stereo_phase}
               if mode == "isochronic" else
@@ -1363,8 +1511,12 @@ class ToneToolbox:
         # as a test tone — the entrainment claim rests on its presence, not its
         # level. Rendering it at full scale is what makes a home-made file sound
         # like an audiometry session instead of music.
-        if tone_level != 1.0:
-            audio = audio * float(tone_level)
+        # A second value makes the level move over the render (3.11.2).
+        lv = {"tone_level": tone_level, "tone_level2": tone_level2, "tone_shape": tone_shape,
+              "music_level": music_level, "music_level2": music_level2,
+              "music_shape": music_shape}
+        tl = segment_gain(lv, "tone", 1.0, len(audio))
+        audio = self._gain(audio, tl)
         tones = audio
         # level_drone / level_noise decide what "Beat level" governs. Both off
         # (historic): only the beat is attenuated while drone and noise keep
@@ -1376,15 +1528,16 @@ class ToneToolbox:
         # the carrier and masks the beat directly, the noise is broadband and
         # masks the whole bed, so wanting one to follow and not the other is a
         # real case.
-        _bd = float(tone_level) if level_drone else 1.0
-        _bn = float(tone_level) if level_noise else 1.0
+        _bd = tl if level_drone else 1.0
+        _bn = tl if level_noise else 1.0
         if drone > 0:
-            audio = self._mix(audio, self.drone(duration, carrier, drone) * _bd)
+            audio = self._mix(audio, self._gain(self.drone(duration, carrier, drone), _bd))
         if noise > 0:
-            audio = self._mix(audio,
-                              self.colored_noise(duration, noise, noise_color) * _bn)
-        if music is not None and music_level > 0:
-            mm = _MusicStream(music, music_level, self.sr, loop=music_loop).read(len(audio))
+            audio = self._mix(audio, self._gain(
+                self.colored_noise(duration, noise, noise_color), _bn))
+        if music is not None and level_peak(lv, "music", 0.25) > 0:
+            mm = self._gain(_MusicStream(music, 1.0, self.sr, loop=music_loop).read(len(audio)),
+                            segment_gain(lv, "music", 0.25, len(audio)))
             if duck > 0:
                 mm = mm * _Ducker(duck, self.sr).gains(tones)
             audio = self._mix(audio, mm)
@@ -1417,27 +1570,29 @@ class ToneToolbox:
                 if seg.get("stereo_phase"):
                     kw["stereo_phase"] = float(seg["stereo_phase"])
             part = gen(seg["carrier"], seg["beat"], seg["duration"], **kw)
-            _tl = float(seg.get("tone_level", tone_level))
-            if _tl != 1.0:
-                part = part * _tl
+            _n = len(part)
+            _tl = segment_gain(seg, "tone", tone_level, _n)
+            part = self._gain(part, _tl)
             # Drone and noise are the segment's own now, like everything else on
             # the left panel. The drone follows THIS segment's carrier instead
             # of the first segment's, which is what it should always have done.
             _pdur = len(part) / self.sr
-            _bd = float(_tl) if seg.get("level_drone", level_drone) else 1.0
-            _bn = float(_tl) if seg.get("level_noise", level_noise) else 1.0
+            _bd = _tl if seg.get("level_drone", level_drone) else 1.0
+            _bn = _tl if seg.get("level_noise", level_noise) else 1.0
             _dr = float(seg.get("drone", drone))
             if _dr > 0:
-                part = self._mix(part, self.drone(_pdur, seg["carrier"], _dr) * _bd)
+                part = self._mix(part, self._gain(self.drone(_pdur, seg["carrier"], _dr), _bd))
             _nz = float(seg.get("noise", noise))
             if _nz > 0:
-                part = self._mix(part, self.colored_noise(
-                    _pdur, _nz, seg.get("noise_color", noise_color)) * _bn)
+                part = self._mix(part, self._gain(self.colored_noise(
+                    _pdur, _nz, seg.get("noise_color", noise_color)), _bn))
             _dk = float(seg.get("duck", duck))
             arr = music_arrays.get(seg.get("music"))
             if arr is not None:                       # this segment's own music
-                mm = _MusicStream(arr, float(seg.get("music_level", 0.25)),
-                                  self.sr, loop=seg.get("music_loop", True)).read(len(part))
+                mm = self._gain(
+                    _MusicStream(arr, 1.0, self.sr,
+                                 loop=seg.get("music_loop", True)).read(len(part)),
+                    segment_gain(seg, "music", 0.25, _n))
                 if _dk > 0:
                     mm = mm * _Ducker(_dk, self.sr).gains(part)
                 part = part + mm
@@ -1743,7 +1898,10 @@ class ToneToolbox:
         # The segment's beat level must be applied HERE too. The streaming path
         # (used by long exports) never received it, so a session saved this way
         # came out with every beat at full scale while the preview was correct.
-        tl = float(seg.get("tone_level", 1.0))
+        # With a second value it moves over the segment: the gain is taken per
+        # block at the block's own position in the segment (3.11.2).
+        n_seg = self._n(seg["duration"])
+        pos = 0
         # Rotation phase advances with the samples already emitted FOR THIS
         # segment, so the image turns smoothly instead of restarting at each
         # block boundary.
@@ -1758,19 +1916,20 @@ class ToneToolbox:
                                  seg.get("noise_color", "pink"), self.sr)
                if float(seg.get("noise", 0.0)) > 0 else None)
         sdk = float(seg.get("duck", duck_depth))
-        sbd = tl if seg.get("level_drone") else 1.0
-        sbn = tl if seg.get("level_noise") else 1.0
         path = seg.get("music")
         arr = music_arrays.get(path) if path else None
         if arr is None:
             for tones in base:
-                if tl != 1.0:
-                    tones = tones * tl
+                tl = segment_gain(seg, "tone", 1.0, n_seg, pos, len(tones))
+                pos += len(tones)
+                tones = self._gain(tones, tl)
                 out = tones
                 if sdr is not None:
-                    out = out + sdr.read(len(out)) * sbd
+                    out = out + self._gain(sdr.read(len(out)),
+                                           tl if seg.get("level_drone") else 1.0)
                 if snz is not None:
-                    out = out + snz.read(len(out)) * sbn
+                    out = out + self._gain(snz.read(len(out)),
+                                           tl if seg.get("level_noise") else 1.0)
                 if rr > 0 and rd > 0:
                     out = apply_rotation(out, self.sr, rr, rd,
                                          phase0=2 * np.pi * (rr / 60.0)
@@ -1778,17 +1937,21 @@ class ToneToolbox:
                 rot_n += len(out)
                 yield out
             return
-        mus = _MusicStream(arr, float(seg.get("music_level", 0.25)), self.sr,
-                           loop=seg.get("music_loop", True))
+        mus = _MusicStream(arr, 1.0, self.sr, loop=seg.get("music_loop", True))
         duck = _Ducker(sdk, self.sr) if sdk > 0 else None
         for tones in base:
-            if tl != 1.0:
-                tones = tones * tl
+            n_b = len(tones)
+            tl = segment_gain(seg, "tone", 1.0, n_seg, pos, n_b)
+            ml = segment_gain(seg, "music", 0.25, n_seg, pos, n_b)
+            pos += n_b
+            tones = self._gain(tones, tl)
             if sdr is not None:
-                tones = tones + sdr.read(len(tones)) * sbd
+                tones = tones + self._gain(sdr.read(len(tones)),
+                                           tl if seg.get("level_drone") else 1.0)
             if snz is not None:
-                tones = tones + snz.read(len(tones)) * sbn
-            m = mus.read(len(tones))
+                tones = tones + self._gain(snz.read(len(tones)),
+                                           tl if seg.get("level_noise") else 1.0)
+            m = self._gain(mus.read(len(tones)), ml)
             if duck is not None:
                 m = m * duck.gains(tones)
             out = tones + m
@@ -1873,17 +2036,19 @@ class ToneToolbox:
                     music_arrays[p] = load_music(p, self.sr)
                 seg_mlev = max(seg_mlev, float(s.get("music_level", 0.25)))
         # fixed, clip-safe gain (streaming cannot normalize after the fact)
-        mlev = (max([music_level] + [float(s.get("global_level", 0.0))
-                                     for s in segments])
+        # Highest values, second levels included: a level that rises during
+        # its segment needs the headroom of its peak (3.11.2).
+        mlev = (max([music_level] + [float(s.get(k, 0.0) or 0.0) for s in segments
+                                     for k in ("global_level", "global_level2")])
                 if music is not None else 0.0)
         bound = 0.0
         for s in segments:
-            tl = s['tone_level']
+            tl = level_peak(s, "tone", 1.0)
             local = (self.amp * tl
                      + s.get('drone', 0) * (tl if s.get('level_drone') else 1)
                      + s.get('noise', 0) * (tl if s.get('level_noise') else 1))
             if s.get('music'):
-                local += float(s.get('music_level', .25)) * float(np.max(np.abs(music_arrays[s['music']])))
+                local += level_peak(s, "music", .25) * float(np.max(np.abs(music_arrays[s['music']])))
             bound = max(bound, local)
         if music is not None:
             music = np.asarray(music, dtype=float)
@@ -2705,6 +2870,8 @@ class BrainwaveStudio:
     def _build_controls(self, frm):
         pad = dict(padx=6, pady=3)
         r = 0
+        # Second value and shape of Beat level and Music level (3.11.2)
+        self.lvl_env, self.lvl_db2, self.lvl_shape = {}, {}, {}
         ttk.Label(frm, text="Mode").grid(row=r, column=0, sticky="w", **pad)
         self.mode = tk.StringVar(value="binaural")
         mf = ttk.Frame(frm)
@@ -2960,6 +3127,7 @@ class BrainwaveStudio:
         ttk.Checkbutton(frm_tone, text="noise",
                         variable=self.level_noise).pack(side="left", padx=(4, 0))
         r += 1
+        r = self._level_shape_row(frm, r, pad, "tone", self.tone_db)
 
         # Background music (loaded file, mixed under the tones, looped)
         ttk.Button(frm, text="Load music...", command=self.load_music_file).grid(
@@ -3025,6 +3193,7 @@ class BrainwaveStudio:
         self.tone_db.trace_add("write", _sync_music_db)
         _sync_music_db()
         r += 1
+        r = self._level_shape_row(frm, r, pad, "music", self.music_db)
         # Ducking: music dips when the tones are loud (0 = off)
         ttk.Label(frm, text="Ducking").grid(row=r, column=0, sticky="w", **pad)
         self.duck = tk.DoubleVar(value=0.0)
@@ -3044,6 +3213,82 @@ class BrainwaveStudio:
         self.hear_global = tk.BooleanVar(value=True)
         ttk.Checkbutton(btns, text="Hear global music",
                         variable=self.hear_global).grid(row=0, column=3, padx=(10, 0))
+
+    def _level_shape_row(self, frm, r, pad, which, first_db):
+        """Second level and its shape, under Beat level or Music level.
+
+        Off, the level is constant, as before. On, it moves over the segment
+        from the first value (the slider above) to the second along the shape:
+        ramp first -> second; triangle and gaussian second -> first at
+        mid-segment -> second; high-pass second rising to first, then held;
+        low-pass first held, then down to second (see LEVEL_SHAPES)."""
+        on = tk.BooleanVar(value=False)
+        db2 = tk.DoubleVar(value=-20.0)
+        shape = tk.StringVar(value="ramp")
+        self.lvl_env[which], self.lvl_db2[which], self.lvl_shape[which] = on, db2, shape
+        ttk.Checkbutton(frm, text="  Second level", variable=on).grid(
+            row=r, column=0, sticky="w", **pad)
+        box = ttk.Frame(frm)
+        box.grid(row=r, column=1, columnspan=2, sticky="w", **pad)
+        scale = ttk.Scale(box, from_=-80.0, to=0.0, variable=db2, length=150)
+        scale.pack(side="left")
+        ent = ttk.Entry(box, width=6)
+        ent.pack(side="left", padx=(6, 0))
+        combo = ttk.Combobox(box, textvariable=shape, values=LEVEL_SHAPES,
+                             state="readonly", width=9)
+        combo.pack(side="left", padx=(8, 0))
+        lbl = ttk.Label(frm, text="", width=34)
+        lbl.grid(row=r, column=3, sticky="w", **pad)
+
+        def show(*_):
+            try:
+                v1, v2 = float(first_db.get()), float(db2.get())
+            except Exception:
+                return
+            enabled = bool(on.get())
+            if ent.focus_get() is not ent:
+                ent.configure(state="normal")        # a disabled entry ignores edits
+                ent.delete(0, "end")
+                ent.insert(0, f"{v2:.1f}")
+            ent.configure(state="normal" if enabled else "disabled")
+            scale.state(["!disabled"] if enabled else ["disabled"])
+            combo.configure(state="readonly" if enabled else "disabled")
+            sh = shape.get() if shape.get() in LEVEL_SHAPES else "ramp"
+            lbl.config(text=f"{sh}: {level_shape_text(sh, v1, v2)}" if enabled
+                       else "off: constant level")
+
+        def typed(_e=None):
+            try:
+                v = float(ent.get().strip().replace(",", "."))
+            except ValueError:
+                show()
+                return
+            db2.set(max(-80.0, min(0.0, v)))
+        ent.bind("<Return>", typed)
+        ent.bind("<FocusOut>", typed)
+        for var in (on, db2, shape, first_db):
+            var.trace_add("write", show)
+        show()
+        return r + 1
+
+    def _panel_level_pair(self, which):
+        """{second key: linear value, shape key: shape} from the panel, or {}."""
+        if not self.lvl_env[which].get():
+            return {}
+        _, k2, ks = LEVEL_KEYS[which]
+        shape = self.lvl_shape[which].get()
+        return {k2: 10.0 ** (self._dget(self.lvl_db2[which], -20.0) / 20.0),
+                ks: shape if shape in LEVEL_SHAPES else "ramp"}
+
+    def _load_level_pair(self, which, seg):
+        """Put a segment's second level and shape back on the panel."""
+        _, k2, ks = LEVEL_KEYS[which]
+        if seg.get(k2) is None:
+            self.lvl_env[which].set(False)
+            return
+        self.lvl_db2[which].set(round(20.0 * math.log10(max(float(seg[k2]), 1e-6)), 1))
+        self.lvl_shape[which].set(seg.get(ks) or "ramp")
+        self.lvl_env[which].set(True)
 
     def _build_session(self, frm):
         # 32 chars truncated the label: with beat and music levels a line runs
@@ -3130,6 +3375,40 @@ class BrainwaveStudio:
         self.global_lbl = tk.StringVar(value="(none)")
         ttk.Label(bm, textvariable=self.global_lbl, foreground="#555").grid(
             row=1, column=0, columnspan=7, padx=(8, 0), sticky="w")
+        # Second level of the global music under a segment, and its shape
+        # (3.11.2). Written by Apply (the selected segment) and Apply to all,
+        # like the level itself; the session level stays one constant value.
+        self.global_env = tk.BooleanVar(value=False)
+        self.global_db2 = tk.DoubleVar(value=-20.0)
+        self.global_shape = tk.StringVar(value="ramp")
+        gen = ttk.Frame(bm)
+        gen.grid(row=2, column=0, columnspan=7, padx=(8, 0), sticky="w")
+        ttk.Checkbutton(gen, text="Second level", variable=self.global_env).pack(side="left")
+        self.gsp2 = ttk.Spinbox(gen, from_=-60.0, to=0.0, increment=1.0, width=5,
+                                textvariable=self.global_db2)
+        self.gsp2.pack(side="left", padx=(6, 0))
+        self.gsp2.bind("<Return>", lambda e: self.apply_global_level())
+        ttk.Label(gen, text="dB").pack(side="left", padx=(2, 0))
+        self.gshape_cb = ttk.Combobox(gen, textvariable=self.global_shape,
+                                      values=LEVEL_SHAPES, state="readonly", width=9)
+        self.gshape_cb.pack(side="left", padx=(6, 0))
+        self.global_env_lbl = tk.StringVar(value="")
+        ttk.Label(gen, textvariable=self.global_env_lbl, foreground="#555").pack(
+            side="left", padx=(6, 0))
+
+        def _show_genv(*_):
+            on = bool(self.global_env.get())
+            self.gsp2.configure(state="normal" if on else "disabled")
+            self.gshape_cb.configure(state="readonly" if on else "disabled")
+            try:
+                d1, d2 = float(self.global_db.get()), float(self.global_db2.get())
+            except (tk.TclError, ValueError):
+                return
+            sh = self.global_shape.get() if self.global_shape.get() in LEVEL_SHAPES else "ramp"
+            self.global_env_lbl.set(level_shape_text(sh, d1, d2) if on else "")
+        for var in (self.global_env, self.global_db, self.global_db2, self.global_shape):
+            var.trace_add("write", _show_genv)
+        _show_genv()
 
         b2 = ttk.Frame(frm)
         b2.grid(row=5, column=0, columnspan=4, pady=(2, 0))
@@ -3328,6 +3607,7 @@ class BrainwaveStudio:
             seg["bowl_modes"] = [tuple(mm) for mm in self.bowl_modes]
             if getattr(self, "bowl_name", ""):
                 seg["bowl_name"] = self.bowl_name
+        seg.update(self._panel_level_pair("tone"))
         if self.level_drone.get():
             seg["level_drone"] = True
         if self.level_noise.get():
@@ -3346,6 +3626,7 @@ class BrainwaveStudio:
         if getattr(self, "music_path", None):
             seg["music"] = self.music_path
             seg["music_level"] = self._dget(self.music_level, 0.25)
+            seg.update(self._panel_level_pair("music"))
             if not self.music_loop_var.get():
                 seg["music_loop"] = False
         return seg
@@ -3379,6 +3660,8 @@ class BrainwaveStudio:
         tl = float(seg.get("tone_level", 1.0))
         beat_db = 20.0 * math.log10(max(tl, 1e-6))
         lvl = f" | beat {beat_db:+.0f}dB" if abs(beat_db) > 0.5 else ""
+        if seg.get("tone_level2") is not None:       # moving level: both values
+            lvl = f" | beat {self._pair_text(beat_db, seg['tone_level2'], seg.get('tone_shape'))}"
         chk = f" | {seg['chakra']}" if seg.get("chakra") else ""
         rr = float(seg.get("rot_rpm", 0.0))
         rot = f" | rot {rr:.1f}/min" if rr > 0.05 else ""
@@ -3399,6 +3682,9 @@ class BrainwaveStudio:
             gl = seg.get("global_level")
             gl = self.global_music_level if gl is None else float(gl)
             glob = f" | global {20 * math.log10(max(gl, 1e-6)):+.0f}dB"
+            if seg.get("global_level2") is not None:
+                glob = (" | global " + self._pair_text(
+                    20 * math.log10(max(gl, 1e-6)), seg["global_level2"], seg.get("global_shape")))
         if seg.get("music"):
             ml = float(seg.get("music_level", 0.25))
             # Name as well as level: with several segments carrying different
@@ -3408,11 +3694,20 @@ class BrainwaveStudio:
                 name = name[:19] + "..."
             mus = (f" | music {name} "
                    f"{20.0 * math.log10(max(ml, 1e-6)):+.0f}dB")
+            if seg.get("music_level2") is not None:
+                mus = (f" | music {name} " + self._pair_text(
+                    20.0 * math.log10(max(ml, 1e-6)), seg["music_level2"], seg.get("music_shape")))
         else:
             mus = ""
         # The segment's own music first, the global bed last: the line reads
         # from what belongs to this segment to what spans the whole session.
         return (f"{head} | {seg['duration']:.0f}s{chk}{lvl}{rot}{extra}{mus}{glob}")
+
+    @staticmethod
+    def _pair_text(d1, second, shape):
+        """'+0/-20dB tri': first and second level in dB, then the shape."""
+        d2 = 20.0 * math.log10(max(float(second), 1e-6))
+        return f"{d1:+.0f}/{d2:+.0f}dB {LEVEL_SHAPE_ABBR.get(shape or 'ramp', 'ramp')}"
 
     def set_global_music(self):
         """The bed under the WHOLE session, on top of any per-segment music.
@@ -3514,6 +3809,32 @@ class BrainwaveStudio:
         self._gl_target = i
         self.global_db.set(round(20.0 * math.log10(max(self._level_for(i), 1e-6)), 1))
         self.global_target.set(f"(segment {i + 1})" if i is not None else "(session)")
+        # The segment's second level and shape too; the session has none.
+        seg = self.segments[i] if i is not None and 0 <= i < len(self.segments) else {}
+        if seg.get("global_level2") is not None:
+            self.global_db2.set(round(20.0 * math.log10(max(float(seg["global_level2"]), 1e-6)), 1))
+            self.global_shape.set(seg.get("global_shape") or "ramp")
+            self.global_env.set(True)
+        else:
+            self.global_env.set(False)
+
+    def _global_pair(self):
+        """{global_level2, global_shape} from the boxes, or {} when off."""
+        if not self.global_env.get():
+            return {}
+        try:
+            db2 = max(-60.0, min(0.0, float(self.global_db2.get())))
+        except (tk.TclError, ValueError):
+            return {}
+        shape = self.global_shape.get()
+        return {"global_level2": 10.0 ** (db2 / 20.0),
+                "global_shape": shape if shape in LEVEL_SHAPES else "ramp"}
+
+    @staticmethod
+    def _set_global_pair(seg, pair):
+        seg.pop("global_level2", None)
+        seg.pop("global_shape", None)
+        seg.update(pair)
 
     def apply_global_to_all(self):
         """Give every segment -- and the session -- the box's level."""
@@ -3522,10 +3843,14 @@ class BrainwaveStudio:
         except (tk.TclError, ValueError):
             return
         self.global_music_level = 10.0 ** (db / 20.0)
+        pair = self._global_pair()
         for s_ in self.segments:
             s_["global_level"] = self.global_music_level
+            self._set_global_pair(s_, pair)
         self._refresh_list(select=self._selected_index())
-        self.status.set(f"Global music at {db:+.0f} dB under all "
+        moving = (f", {pair['global_shape']} to {20 * math.log10(max(pair['global_level2'], 1e-6)):+.0f} dB"
+                  if pair else "")
+        self.status.set(f"Global music at {db:+.0f} dB{moving} under all "
                         f"{len(self.segments)} segments (and as session level).")
 
     def apply_global_level(self):
@@ -3541,19 +3866,29 @@ class BrainwaveStudio:
         except (tk.TclError, ValueError):
             return
         lin = 10.0 ** (db / 20.0)
+        pair = self._global_pair()
         if target is not None and 0 <= target < len(self.segments):
-            cur = self.segments[target].get("global_level")
-            if cur is not None and abs(20.0 * math.log10(max(cur, 1e-6)) - db) < 0.05:
+            seg = self.segments[target]
+            cur = seg.get("global_level")
+            same_pair = ({k: seg.get(k) for k in ("global_level2", "global_shape") if k in seg}
+                         == pair)
+            if (cur is not None and abs(20.0 * math.log10(max(cur, 1e-6)) - db) < 0.05
+                    and same_pair):
                 return
-            self.segments[target]["global_level"] = lin
+            seg["global_level"] = lin
+            self._set_global_pair(seg, pair)
             self._refresh_list(select=target)
-            self.status.set(f"Segment {target + 1}: global music at {db:+.0f} dB "
+            moving = (f", {pair['global_shape']} to "
+                      f"{20 * math.log10(max(pair['global_level2'], 1e-6)):+.0f} dB" if pair else "")
+            self.status.set(f"Segment {target + 1}: global music at {db:+.0f} dB{moving} "
                             f"(other segments unchanged).")
             return
         self.global_music_level = lin
         self._refresh_list(select=self._selected_index())
         self.status.set(f"Session global level {db:+.0f} dB (segments without a "
-                        f"level of their own).")
+                        f"level of their own)."
+                        + (" A second level goes on segments: select one, or "
+                           "Apply to all." if pair else ""))
 
     def _global_music_dict(self):
         if getattr(self, "global_music_path", None):
@@ -3574,6 +3909,8 @@ class BrainwaveStudio:
         # from the saved .seg.
         for s_ in self.segments:
             s_.pop("global_level", None)
+            s_.pop("global_level2", None)
+            s_.pop("global_shape", None)
         self.global_lbl.set("(none)")
         self._refresh_list(select=self._selected_index())
         self._show_global_target()
@@ -3728,6 +4065,7 @@ class BrainwaveStudio:
         # Levels and music come back too: showing half a segment and letting
         # Update rewrite it from the visible half is how settings got lost.
         self.tone_db.set(20.0 * math.log10(max(float(seg.get("tone_level", 1.0)), 1e-6)))
+        self._load_level_pair("tone", seg)
         self.rot_rpm.set(float(seg.get("rot_rpm", 0.0)))
         self.rot_depth.set(float(seg.get("rot_depth", 1.0)))
         self.bowl_modes = [tuple(mm) for mm in seg.get("bowl_modes", [])]
@@ -3746,10 +4084,12 @@ class BrainwaveStudio:
             self._set_music_from_path(seg["music"], announce=False)
             self.music_db.set(20.0 * math.log10(
                 max(float(seg.get("music_level", 0.25)), 1e-6)))
+            self._load_level_pair("music", seg)
             self.music_loop_var.set(seg.get("music_loop", True) is not False)
         else:
             self._clear_music(announce=False)
             self.music_loop_var.set(True)
+            self._load_level_pair("music", {})
         self._on_mode()
         self._on_ramp()
         self.status.set(f"Segment {sel[0] + 1} loaded - edit then Update, "
@@ -3778,10 +4118,14 @@ class BrainwaveStudio:
                 and not getattr(self, "_music_removed", False)):
             keep["music"] = old["music"]
             keep["music_level"] = old.get("music_level", 0.25)
+            for k in ("music_level2", "music_shape"):
+                if k in old:
+                    keep[k] = old[k]
             if old.get("music_loop", True) is False:
                 keep["music_loop"] = False
-        if "global_level" in old:          # set with Apply, not by the panel
-            keep["global_level"] = old["global_level"]
+        for k in ("global_level", "global_level2", "global_shape"):
+            if k in old:                   # set with Apply, not by the panel
+                keep[k] = old[k]
         seg.update(keep)
         self.segments[i] = seg
         self._refresh_list(select=i)
@@ -4152,7 +4496,18 @@ class BrainwaveStudio:
             level_drone=self.level_drone.get(),
             level_noise=self.level_noise.get(),
             bowl_modes=self.bowl_modes,
-            music_loop=self.music_loop_var.get())
+            music_loop=self.music_loop_var.get(),
+            **self._render_pairs())
+
+    def _render_pairs(self):
+        """Second levels and shapes of the panel, as render() arguments."""
+        out = {}
+        for which in ("tone", "music"):
+            pair = self._panel_level_pair(which)
+            if pair:
+                _, k2, ks = LEVEL_KEYS[which]
+                out[k2], out[ks] = pair[k2], pair[ks]
+        return out
 
     def _set_music_from_path(self, path, announce=True):
         """Load a file into the left panel. Shared by the dialog and by segment
@@ -4204,12 +4559,15 @@ class BrainwaveStudio:
             # in the session (its own level if ticked, else the session's).
             if self.hear_global.get() and self.global_music is not None:
                 i = self._selected_index()
-                gm = _MusicStream(self.global_music, self._level_for(i), self.SR)
+                gm = _MusicStream(self.global_music, 1.0, self.SR)
                 # Start the bed where it will be when this segment plays in the
                 # session, not at its beginning: in the session the global music
                 # runs on without restarting at each segment.
                 gm.pos = self._session_offset(i) % gm.n
-                audio = audio + gm.read(len(audio))
+                sel = (self.segments[i] if i is not None and 0 <= i < len(self.segments)
+                       else {})
+                audio = audio + self.tb._gain(gm.read(len(audio)), segment_gain(
+                    sel, "global", self._level_for(i), len(audio)))
             # Do NOT normalise to peak here. Peak normalisation rescales the
             # whole mix, so lowering the beat by 20 dB and then dividing by the
             # new peak restores the original balance: the preview sounded
@@ -4224,8 +4582,18 @@ class BrainwaveStudio:
             pygame.mixer.stop()
             self._snd = pygame.sndarray.make_sound(data)
             self._snd.play(loops=-1 if self.loop.get() else 0)
+            # A level with a shape runs over what Play renders: with Loop, the
+            # 12 s preview, not the whole segment (3.11.2).
+            sel_seg = (self.segments[self._selected_index()]
+                       if self._selected_index() is not None else {})
+            squeezed = (self.loop.get() and _d > dur
+                        and (any(self.lvl_env[w].get() for w in ("tone", "music"))
+                             or (self.hear_global.get() and self.global_music is not None
+                                 and sel_seg.get("global_level2") is not None)))
             self.status.set(f"Playing... {self.mode.get()} | "
-                            f"{self._dget(self.carrier, 200.0):.0f} Hz")
+                            f"{self._dget(self.carrier, 200.0):.0f} Hz"
+                            + (" | level shapes squeezed into the 12 s preview"
+                               if squeezed else ""))
         except Exception as e:
             self.status.set(f"Playback error: {e}")
 

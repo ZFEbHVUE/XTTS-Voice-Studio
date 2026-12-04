@@ -31,6 +31,12 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.11.2 — Brainwave Studio: levels that move during a segment.** Beat
+level, Music level and the global music under a segment take a second value
+and a shape: ramp, triangle, gaussian, high-pass or low-pass. Stored in the
+segment and the `.seg`; sessions without one render exactly as before. See
+BRAINWAVE.md, *Second level and shape*.
+
 **3.11.1 — ChatGPT's cloning fix, reviewed and completed.** The generator takes explicit
 roles (`--voice N FILES`, `--ambient`, `--sound`) and can render 2 to 5 takes of
 each sentence and keep the one closest to the voice (**Takes per phrase**). The
@@ -1120,6 +1126,10 @@ Short version: set the tone, its levels and its music on the left, press
 **Play** to check, then **+ Add** — the segment stores all of it. Click a
 segment to load it back. `♪ Set GLOBAL music` adds a bed under the whole
 session.
+
+Beat level, Music level and the global music can move during a segment:
+**Second level** sets a second value and a shape (ramp, triangle, gaussian,
+high-pass, low-pass).
 
 The bowl accepts **measured** vibration modes: `Edit bowl…` → `Analyse a WAV…`
 reads a recording of a real bowl and extracts each mode's frequency, decay and
