@@ -31,6 +31,12 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.11.3 — Trapezoid level envelopes.** The beat, segment music and global bed
+can now rise, hold and return. Choose straight dB ramps or raised-cosine
+edges, then choose the timing as a percentage of the segment. Ten seconds at
+20/60/20 gives 2 s in, 6 s held and 2 s out; 10/80/10 gives 1 + 8 + 1 s.
+See [Second level and shape](BRAINWAVE.md#second-level-and-shape).
+
 **3.11.2 — Brainwave Studio: levels that move during a segment.** Beat
 level, Music level and the global music under a segment take a second value
 and a shape: ramp, triangle, gaussian, high-pass or low-pass. Stored in the
@@ -1128,8 +1134,9 @@ segment to load it back. `♪ Set GLOBAL music` adds a bed under the whole
 session.
 
 Beat level, Music level and the global music can move during a segment:
-**Second level** sets a second value and a shape (ramp, triangle, gaussian,
-high-pass, low-pass).
+**Second level** sets a second value and a shape. The two trapezoids keep the
+first level on a plateau and use the second level at both ends. **Timing %**
+controls the lengths of those three phases.
 
 The bowl accepts **measured** vibration modes: `Edit bowl…` → `Analyse a WAV…`
 reads a recording of a real bowl and extracts each mode's frequency, decay and

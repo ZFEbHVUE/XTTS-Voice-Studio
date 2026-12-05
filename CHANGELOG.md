@@ -11,6 +11,18 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.3 — 2026-12-04 — Brainwave Studio: trapezoid level envelopes
+
+- Add `trapezoid` (straight in dB) and `trapezoid smooth` (raised cosine) for
+  the beat, segment music and global music. The first level is the plateau;
+  the second is both endpoints. No third level is required.
+- Each envelope can select 20/60/20 (default), 10/80/10 or 20/70/10. The GUI
+  shows the phase lengths in seconds; saving the timing as a ratio lets the
+  envelope follow length edits and segments of different durations.
+- Single Export copies the selected segment's applied global envelope. Single
+  Play honours a session fade below 2 s, so a zero-fade comparison stays dry.
+- Include a four-segment, 40 s listening comparison with a sustained chord.
+
 ## 3.11.2 — 2026-12-04 — Brainwave Studio: levels that move during a segment
 
 Asked for: two values for Beat level, the second switched on by a box, and the

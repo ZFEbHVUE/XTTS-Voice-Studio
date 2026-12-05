@@ -1,0 +1,9 @@
+# Same chord, -42 dB at each end, -12 dB on every plateau.
+# 00:00 smooth 2+6+2 | 00:10 smooth 1+8+1 | 00:20 linear 2+6+2 | 00:30 linear 1+8+1.
+segments = [
+    {"mode": "isochronic", "carrier": 196, "beat": 5, "duration": 10, "duty": 0.5, "tone_level": 0, "music": 'Segments/trapezoid_demo_chord.flac', "music_level": 0.251189, "music_level2": 0.00794328, "music_shape": 'trapezoid smooth', "music_loop": False},
+    {"mode": "isochronic", "carrier": 196, "beat": 5, "duration": 10, "duty": 0.5, "tone_level": 0, "music": 'Segments/trapezoid_demo_chord.flac', "music_level": 0.251189, "music_level2": 0.00794328, "music_shape": 'trapezoid smooth', "music_timing": '10/80/10', "music_loop": False},
+    {"mode": "isochronic", "carrier": 196, "beat": 5, "duration": 10, "duty": 0.5, "tone_level": 0, "music": 'Segments/trapezoid_demo_chord.flac', "music_level": 0.251189, "music_level2": 0.00794328, "music_shape": 'trapezoid', "music_loop": False},
+    {"mode": "isochronic", "carrier": 196, "beat": 5, "duration": 10, "duty": 0.5, "tone_level": 0, "music": 'Segments/trapezoid_demo_chord.flac', "music_level": 0.251189, "music_level2": 0.00794328, "music_shape": 'trapezoid', "music_timing": '10/80/10', "music_loop": False},
+]
+session = {"crossfade": 0, "fade": 0}

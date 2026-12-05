@@ -169,6 +169,31 @@ slider, set the second value and choose the shape:
 | `gaussian` | the same, bell-shaped (sigma = 1/6 of the segment) |
 | `high-pass` | second, rising to first by mid-segment, then held |
 | `low-pass` | first, held to mid-segment, then down to second |
+| `trapezoid` | second → first, hold first, then return to second; straight slopes in dB |
+| `trapezoid smooth` | the same plateau, with raised-cosine edges that meet it with zero slope |
+
+For either trapezoid, **Timing %** divides the segment into attack, hold and
+release. There are still only **two levels**. The first is the plateau; the
+second is the level at both ends. A higher second level produces a dip.
+
+| Timing % | 10-second segment | 3-minute segment |
+| --- | --- | --- |
+| 20/60/20 (default) | 2 + 6 + 2 s | 36 + 108 + 36 s |
+| 10/80/10 | 1 + 8 + 1 s | 18 + 144 + 18 s |
+| 20/70/10 (shorter release) | 2 + 7 + 1 s | 36 + 126 + 18 s |
+
+The preview label gives the phase lengths in seconds for the current segment.
+The beat, segment music and global bed may use different timings. The optional
+`tone_timing`, `music_timing` and `global_timing` keys store a preset such as
+`"10/80/10"`; a missing key means 20/60/20 for a trapezoid. Existing shapes
+ignore timing. The strings `"trapezoid"` and `"trapezoid smooth"` are the same in
+the menu and in a .seg file. Session fade and crossfade are applied separately.
+
+To compare by ear, open
+[`Trapezoid_AB_4x10s.seg`](Brainwave_Presets/Sessions/Trapezoid_AB_4x10s.seg).
+The same steady chord and the same two levels play four times, with no master
+fade or crossfade: smooth 20/60/20, smooth 10/80/10, linear 20/60/20 and
+linear 10/80/10. Use **Play session** for the original timing.
 
 High- and low-pass are drawn like the Bode plot of a first-order filter, with
 time standing for log-frequency: a flat part, a knee at mid-segment, a straight
