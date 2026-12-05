@@ -111,6 +111,47 @@ segment selected, Apply sets the session level, used by every segment that has
 no level of its own. **Apply to all** puts the box's value on every
 segment and as the session level — the way back to a single level.
 
+**Global music level, once for the whole session.** Choose **Set GLOBAL music**,
+then **Apply to session...**. The first time, the dialog takes its starting
+values from the global music row. Later it reopens the saved session settings.
+Select **Second level**, the profile and its timing, then **Apply to session**.
+
+| Action | Where the global music curve runs |
+| --- | --- |
+| **Apply** with a selection | Once under the selected segment |
+| **Apply to all** | A fresh curve under each segment |
+| **Apply to session...** | One curve from the first to the last sample of the assembled session |
+
+Overlapping seconds are counted only once. The curve keeps going when the
+source file loops. It affects the global music only. **Use session envelope**
+switches back and forth without losing either set of values; applying a local
+edit switches back to segment playback. On a segment line, `global: session
+envelope` means the session curve is the one you hear.
+
+- **Across session** stretches the chosen profile over the mixed timeline.
+  Three 10 s segments with 2 s crossfades are 26 s in total. A 20/60/20
+  trapezoid plays once as 5.2 + 15.6 + 5.2 s.
+- **Fixed seconds** keeps the specified times when the session length changes.
+  A trapezoid with 2 s attack and 2 s release is 2 + 22 + 2 s in that same
+  session. The plateau alone changes. For other shapes, set a duration and
+  place the transition at the start, center or end. The endpoint levels hold
+  outside the window. An impossibly short session reports the required time.
+
+A saved global music record can look like:
+
+```python
+global_music = {"music": "Global/session_demo_chord.flac", "music_level": 0.25,
+                "scope": "session", "session_envelope": {"level": 0.45, "level2": 0.02,
+                "shape": "trapezoid smooth", "attack_s": 2, "release_s": 2}}
+```
+
+In a percentage-based trapezoid use `"timing": "7/78/15"` in place of the two
+times. A fixed end ramp uses `"shape": "ramp", "span_s": 8, "anchor": "end"`.
+The saved gains are linear; the controls display dB. Older files without
+`session_envelope` use the segment levels as before. See the listening presets
+[A: per segment](Brainwave_Presets/Sessions/Global_envelope_A_segments.seg) and
+[B: whole session](Brainwave_Presets/Sessions/Global_envelope_B_session.seg).
+
 Choosing a global music puts its level on every segment already in the list,
 and every segment added afterwards starts at the session level: each line shows
 `global -5dB` as soon as a global music is loaded. *Remove global* removes the
@@ -182,7 +223,12 @@ second is the level at both ends. A higher second level produces a dip.
 | 10/80/10 | 1 + 8 + 1 s | 18 + 144 + 18 s |
 | 20/70/10 (shorter release) | 2 + 7 + 1 s | 36 + 126 + 18 s |
 
-The preview label gives the phase lengths in seconds for the current segment.
+There are 16 preset splits, including symmetric (1/98/1, 5/90/5, 25/50/25,
+40/20/40) and asymmetric choices (5/75/20, 10/60/30, 30/60/10). **Custom...**
+accepts any three whole percentages adding up to 100, with positive attack
+and release (e.g. 7/78/15). It works for beat, segment music and global music.
+The label tracks the profile name, its levels and applicable phase lengths
+as soon as the choice or value changes.
 The beat, segment music and global bed may use different timings. The optional
 `tone_timing`, `music_timing` and `global_timing` keys store a preset such as
 `"10/80/10"`; a missing key means 20/60/20 for a trapezoid. Existing shapes
@@ -216,16 +262,18 @@ written only when the second level is on:
 **Global music.** The row under *Set GLOBAL music* holds the second level of
 the global music under a segment. Like the level itself it is written by
 **Apply** (the selected segment) and **Apply to all** (every segment, unticked:
-removed from every segment). The session level, used by segments without a
-level of their own, stays one constant value. Across a crossfade the level
+removed from every segment). In this mode the fallback for segments without a
+level of their own stays constant. Across a crossfade the level
 glides from where the previous segment's curve is to where the next one's is.
 
 **Drone and noise** ticked under `also:` follow the moving beat level too.
 
-**Previews.** *Play session*, *Generate audio* and *Export* run each shape over
+**Previews.** For segment-local curves, *Play session*, *Generate audio* and *Export* run each shape over
 the whole segment. *Play* runs it over what it renders: with **Loop (preview)**
 that is 12 s, so the shape is squeezed into the preview (the status bar says
-so) -- quick to judge, but not the real timing.
+so). An active **session envelope** keeps its real time even in the 12 s
+preview: selecting a later segment plays or exports that part of the global
+music and its envelope, starting at the segment's position in the session.
 
 **Headroom.** A level that rises during its segment is counted at its peak, so
 the export stays inside full scale.

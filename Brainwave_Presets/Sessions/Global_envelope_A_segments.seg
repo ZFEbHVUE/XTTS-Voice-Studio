@@ -1,0 +1,8 @@
+# Three 10 s segments, two 2 s crossfades, one continuously looping global bed.
+segments = [
+    {"mode": "binaural", "carrier": 200, "beat": 0, "duration": 10, "tone_level": 0, "global_level": 0.501187, "global_level2": 0.0316228, "global_shape": 'trapezoid smooth'},
+    {"mode": "binaural", "carrier": 200, "beat": 0, "duration": 10, "tone_level": 0, "global_level": 0.501187, "global_level2": 0.0316228, "global_shape": 'trapezoid smooth'},
+    {"mode": "binaural", "carrier": 200, "beat": 0, "duration": 10, "tone_level": 0, "global_level": 0.501187, "global_level2": 0.0316228, "global_shape": 'trapezoid smooth'},
+]
+global_music = {"music": 'Global/session_demo_chord.flac', "music_level": 0.501187, "scope": 'segments', "session_envelope": {'level': 0.5011872336272722, 'level2': 0.03162277660168379, 'shape': 'trapezoid smooth', 'attack_s': 2.0, 'release_s': 2.0}}
+session = {"fade": 0}

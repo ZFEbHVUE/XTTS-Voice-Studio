@@ -11,6 +11,23 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.4 — 2026-12-05 — Brainwave Studio: global session envelope and live profiles
+
+- Add one optional global music envelope across the assembled session, with
+  fixed-second edges or session-relative shapes. Keep local per-segment
+  settings when switching scopes. Save both sets in the session file.
+- Use the same timeline for session playback, streaming export and selected
+  excerpts, including short segments and looping music. When a requested
+  crossfade exceeds a neighbor's available audio, overlap only the available
+  frames so both renderers keep the remainder of the audio.
+- Offer 16 trapezoid timings plus custom whole percentages on all three levels.
+  Show the profile name and values immediately on selection; handle native
+  Tk popdown focus without looking it up as a Python widget. The level
+  caption keeps its full text, and the global music caption sits under its
+  row so the panel stays inside the fixed-size window.
+- Include two 26-second listening presets with the same global bed and levels
+  so the difference between per-segment and whole-session envelopes is audible.
+
 ## 3.11.3 — 2026-12-04 — Brainwave Studio: trapezoid level envelopes
 
 - Add `trapezoid` (straight in dB) and `trapezoid smooth` (raised cosine) for

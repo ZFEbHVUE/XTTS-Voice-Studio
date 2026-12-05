@@ -116,8 +116,16 @@ def parse_global_music(text):
             except (ValueError, SyntaxError):
                 return None
             if isinstance(val, dict) and val.get("music"):
-                return {"music": str(val["music"]),
-                        "music_level": float(val.get("music_level", 0.25))}
+                result = {"music": str(val["music"]),
+                          "music_level": float(val.get("music_level", 0.25))}
+                scope = val.get("scope", "session" if "session_envelope" in val else "segments")
+                if scope not in ("segments", "session"):
+                    raise ValueError("Global music scope must be 'segments' or 'session'")
+                if "session_envelope" in val:
+                    result.update(scope=scope, session_envelope=checked_envelope(val["session_envelope"]))
+                elif scope == "session":
+                    raise ValueError("Global music scope 'session' requires a session_envelope")
+                return result
     return None
 
 
@@ -171,8 +179,11 @@ def parse_session_options(text):
 TRAPEZOIDS = ("trapezoid", "trapezoid smooth")
 # Durations are percentages of each segment, not extra level controls.
 DEFAULT_TIMING = "20/60/20"
-TRAPEZOID_TIMINGS = {DEFAULT_TIMING: (20, 60, 20), "10/80/10": (10, 80, 10),
-                     "20/70/10": (20, 70, 10)}
+TRAPEZOID_TIMINGS = {f"{a}/{h}/{r}": (a, h, r) for a, h, r in (
+    (20, 60, 20), (1, 98, 1), (5, 90, 5), (10, 80, 10), (15, 70, 15),
+    (25, 50, 25), (30, 40, 30), (40, 20, 40), (5, 75, 20), (20, 75, 5),
+    (10, 70, 20), (20, 70, 10), (10, 60, 30), (30, 60, 10),
+    (10, 50, 40), (40, 50, 10))}
 LEVEL_SHAPES = ("ramp", "triangle", "gaussian", "high-pass", "low-pass", *TRAPEZOIDS)
 LEVEL_SHAPE_ABBR = {"ramp": "ramp", "triangle": "tri", "gaussian": "gauss",
                     "high-pass": "hp", "low-pass": "lp",
@@ -187,10 +198,89 @@ _BODE_SLOPE = 12.0           # sharpness of the high-/low-pass knee
 
 
 def _trapezoid_phases(timing):
-    try:
-        return TRAPEZOID_TIMINGS[timing]
-    except (TypeError, KeyError):
-        raise ValueError(f"Unknown trapezoid timing {timing!r}; choose {', '.join(TRAPEZOID_TIMINGS)}") from None
+    fields = timing.split("/") if isinstance(timing, str) else []
+    if len(fields) == 3 and all(s.strip().isascii() and s.strip().isdigit()
+                                and len(s.strip()) <= 3 for s in fields):
+        a, h, r = map(int, fields)
+        if a > 0 and r > 0 and a + h + r == 100:
+            return a, h, r
+    raise ValueError("Trapezoid timing: enter attack/hold/release as whole percentages "
+                     "totalling 100, with positive attack and release (e.g. 7/78/15).")
+
+
+def checked_envelope(raw):
+    """Canonical representation of the global bed's optional session envelope."""
+    if not isinstance(raw, dict):
+        raise ValueError("session_envelope must be a dictionary")
+
+    def number(key, positive=False):
+        try:
+            v = float(raw[key])
+            if math.isfinite(v) and (v > 0 if positive else v >= 0):
+                return v
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        raise ValueError(f"Session envelope: {key} must be a finite "
+                         + ("positive" if positive else "nonnegative") + " number")
+
+    out = {"level": number("level")}
+    if raw.get("level2") is None:
+        return out
+    sh = raw.get("shape", "ramp")
+    if sh not in LEVEL_SHAPES:
+        raise ValueError(f"Unknown session envelope shape: {sh!r}")
+    allowed = {"level", "level2", "shape"} | ({"timing", "attack_s", "release_s"}
+              if sh in TRAPEZOIDS else {"span_s", "anchor"})
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ValueError(f"Unsupported field for {sh}: {', '.join(map(str, unknown))}")
+    if "anchor" in raw and "span_s" not in raw:
+        raise ValueError("A fixed envelope anchor requires span_s")
+    out.update(level2=number("level2"), shape=sh)
+    if sh in TRAPEZOIDS:
+        if "attack_s" in raw or "release_s" in raw:
+            if "timing" in raw:
+                raise ValueError("Choose either seconds or percentages for the session trapezoid")
+            out.update(attack_s=number("attack_s", True), release_s=number("release_s", True))
+        else:
+            timing = "/".join(map(str, _trapezoid_phases(raw.get("timing", DEFAULT_TIMING))))
+            if timing != DEFAULT_TIMING:
+                out["timing"] = timing
+    elif "span_s" in raw:
+        anchor = raw.get("anchor", "start")
+        if anchor not in ("start", "center", "end"):
+            raise ValueError("Session envelope anchor must be start, center or end")
+        out.update(span_s=number("span_s", True), anchor=anchor)
+    return out
+
+
+def check_envelope_length(env, n, sr):
+    """Fixed times stay fixed. Report an impossible window instead of stretching it."""
+    if env:
+        needed = env.get("span_s", env.get("attack_s", 0) + env.get("release_s", 0))
+        if needed > n / sr + 1e-10:
+            raise ValueError(f"Global envelope needs {needed:g} s; session is only {n/sr:g} s.")
+
+
+def session_gain(env, sr, total, start, count):
+    """Bed gain at absolute output samples, independent of joins, blocks and music loops."""
+    pos = start + np.arange(count, dtype=float)
+    end = max(total - 1, 1)
+    sh = env.get("shape", "ramp")
+    if "attack_s" in env:
+        # Durations are actual frames, regardless of how long the plateau is.
+        a = max(1, min(end, round(sr * env["attack_s"])))
+        r = max(1, min(end - a, round(sr * env["release_s"])))
+        edge = np.clip(np.minimum(pos / a, (end - pos) / r), 0, 1)
+        w = (0.5 - 0.5 * np.cos(np.pi * edge)) if sh == "trapezoid smooth" else edge
+        return _weighted_gain(env["level"], env["level2"], w)
+    if "span_s" in env:
+        span = max(1, min(end, round(sr * env["span_s"])))
+        offset = (end - span) * {"start": 0.0, "center": 0.5, "end": 1.0}[env["anchor"]]
+        w = shape_weight(sh, (pos - offset) / span)
+        return _weighted_gain(env["level"], env["level2"], w)
+    return level_curve(env["level"], env.get("level2"), sh, total, pos,
+                       env.get("timing", DEFAULT_TIMING))
 
 
 def shape_weight(shape, t, timing=DEFAULT_TIMING):
@@ -224,6 +314,10 @@ def level_curve(first, second, shape, n, positions, timing=DEFAULT_TIMING):
     if second is None:
         return np.full(positions.shape, float(first))
     w = shape_weight(shape or "ramp", positions / max(n - 1, 1), timing)
+    return _weighted_gain(first, second, w)
+
+
+def _weighted_gain(first, second, w):
     d1 = 20.0 * math.log10(max(float(first), _LEVEL_FLOOR))
     d2 = 20.0 * math.log10(max(float(second), _LEVEL_FLOOR))
     return 10.0 ** ((d2 + (d1 - d2) * w) / 20.0)
@@ -260,13 +354,47 @@ def level_shape_text(shape, d1, d2, timing=DEFAULT_TIMING, duration=None):
     if shape in TRAPEZOIDS:
         phases = timing + " %"
         if duration is not None and math.isfinite(duration) and duration > 0:
-            phases = " + ".join(f"{duration * p / 100:g}" for p in TRAPEZOID_TIMINGS[timing]) + " s"
+            phases = " + ".join(f"{duration * p / 100:g}" for p in _trapezoid_phases(timing)) + " s"
         return f"{d2:.0f} -> {d1:.0f} held -> {d2:.0f} dB\n{phases}"
     if shape == "high-pass":
         return f"{d2:.0f} -> {d1:.0f} dB, then held"
     if shape == "low-pass":
         return f"{d1:.0f} held, then -> {d2:.0f} dB"
     return f"{d1:.0f} dB"
+
+
+def profile_caption(on, shape, d1, d2, timing=DEFAULT_TIMING, duration=None):
+    """Include the name: smooth and linear trapezoids share numerical endpoints."""
+    return (f"{shape}: {level_shape_text(shape, d1, d2, timing, duration)}"
+            if on else "off: constant level")
+
+
+def watch_profile(picker, variables, refresh):
+    """Keep the caption live for variable writes and committed native menu selections."""
+    for var in variables:
+        var.trace_add("write", refresh)
+    picker.bind("<<LevelProfileSelected>>", refresh, add="+")
+    refresh()
+
+
+def session_caption(env, duration):
+    """Describe the saved or pending session envelope using audible time."""
+    db = lambda gain: 20 * math.log10(max(gain, _LEVEL_FLOOR))
+    if "level2" not in env:
+        return f"Constant {db(env['level']):g} dB"
+    sh = env["shape"]
+    text = profile_caption(True, sh, db(env["level"]), db(env["level2"]),
+                           env.get("timing", DEFAULT_TIMING), duration)
+    if "attack_s" in env:
+        a, r = env["attack_s"], env["release_s"]
+        phases = (f"{a:g} + {max(0, duration-a-r):g} + {r:g} s" if duration else
+                  f"{a:g} s in / {r:g} s out")
+        text = text.split("\n")[0] + "\n" + phases
+    elif "span_s" in env:
+        text += f" | {env['span_s']:g} s at {env['anchor']}"
+    if duration:
+        check_envelope_length(env, duration, 1)
+    return text
 
 
 BANDS = {"Delta": 2.0, "Theta": 6.0, "Alpha": 10.0, "Beta": 18.0, "Gamma": 40.0}
@@ -1123,7 +1251,7 @@ def validate_segment(seg):
         if seg[ks] not in TRAPEZOIDS or seg.get(kt) in (None, DEFAULT_TIMING):
             seg.pop(kt, None)
         else:
-            _trapezoid_phases(seg[kt])
+            seg[kt] = "/".join(map(str, _trapezoid_phases(seg[kt])))
     for key in ('carrier', 'duration', 'tone_level', 'drone', 'noise', 'music_level',
                 'global_level', 'duck', 'rot_rpm', 'rot_depth', 'stereo_phase'):
         if key in seg:
@@ -1211,9 +1339,16 @@ def segments_to_text(segments, global_music=None, session=None):
     # The global bed is part of the session: without it a saved session came
     # back without the music it was built around.
     if global_music and global_music.get("music"):
+        extra = ""
+        if global_music.get("session_envelope") is not None:
+            env = checked_envelope(global_music["session_envelope"])
+            scope = global_music.get("scope", "session")
+            if scope not in ("session", "segments"):
+                raise ValueError("Global music scope must be 'segments' or 'session'")
+            extra = f', "scope": {scope!r}, "session_envelope": {env!r}'
         lines.append(f'global_music = {{"music": '
                      f'{music_to_portable(global_music["music"])!r}, '
-                     f'"music_level": {float(global_music.get("music_level", 0.25)):g}}}')
+                     f'"music_level": {float(global_music.get("music_level", 0.25)):g}{extra}}}')
     # Crossfade and fades of the render, written only when they are not the
     # defaults, so older readers see an unchanged file.
     if session:
@@ -1464,21 +1599,20 @@ class ToneToolbox:
         m = min(len(x), len(g))
         return x[:m] * np.asarray(g[:m])[:, None]
 
-    def _global_gain(self, segments, xfade, level, start, m):
+    def _global_gain(self, segments, xfade, level, start, m, envelope=None,
+                     timeline=None):
         """Level of the GLOBAL music for samples [start, start+m).
 
         Each segment may set its own "global_level"; the others use the session
         level. At a boundary the level glides over the crossfade, the same way
         the segments themselves blend, so a louder or quieter bed never jumps.
         """
-        nx = self._n(xfade)
-        starts, lens, s0 = [], [], 0
-        for k, seg in enumerate(segments):
-            n = self._n(seg["duration"])
-            starts.append(s0)
-            lens.append(n)
-            s0 += n - (nx if k < len(segments) - 1 else 0)
-        starts = np.asarray(starts)
+        if envelope is not None:
+            offset, total = timeline
+            return session_gain(envelope, self.sr, total, offset + start, m)
+        lens = [self._n(seg["duration"]) for seg in segments]
+        starts, overlaps, _ = self._timeline(lens, self._n(xfade))
+        starts, overlaps = np.asarray(starts), np.asarray(overlaps)
         idx = start + np.arange(m)
         k = np.clip(np.searchsorted(starts, idx, side="right") - 1, 0, len(segments) - 1)
 
@@ -1498,9 +1632,9 @@ class ToneToolbox:
         for j in np.unique(k):
             sel = k == j
             g[sel] = at(j, idx[sel] - starts[j])
-        if nx > 0:
-            frac = (idx - starts[k]) / float(nx)
-            glide = (k > 0) & (frac < 1.0)
+        if overlaps.any():
+            frac = (idx - starts[k]) / np.maximum(overlaps[k], 1)
+            glide = (overlaps[k] > 0) & (frac < 1.0)
             if glide.any():
                 # Across the crossfade, from where the previous segment's level
                 # is to where this one's is, as before with constant levels.
@@ -1517,13 +1651,12 @@ class ToneToolbox:
         if nx <= 0 or len(parts) == 1:
             return np.concatenate(parts, axis=0)
         out = parts[0]
-        ramp = np.linspace(0.0, 1.0, nx)[:, None]
-        for nxt in parts[1:]:
-            k = min(nx, len(out), len(nxt))
+        _, joins, _ = self._timeline([len(p) for p in parts], nx)
+        for nxt, k in zip(parts[1:], joins[1:]):
             if k <= 0:
                 out = np.concatenate([out, nxt], axis=0)
                 continue
-            r = ramp[:k]
+            r = np.linspace(0.0, 1.0, k)[:, None]
             blend = out[-k:] * (1 - r) + nxt[:k] * r
             out = np.concatenate([out[:-k], blend, nxt[k:]], axis=0)
         return out
@@ -1586,7 +1719,8 @@ class ToneToolbox:
                       drone=0.0, fade=3.0, xfade=2.0, music=None, music_level=0.25,
                       duck=0.0, tone_level=1.0, stereo_phase=0.0,
                rot_rpm=0.0, rot_depth=1.0,
-               level_drone=False, level_noise=False):
+               level_drone=False, level_noise=False, global_envelope=None):
+        env = checked_envelope(global_envelope) if global_envelope is not None else None
         music_arrays = {}
         for s in segments:
             p = s.get("music")
@@ -1650,9 +1784,10 @@ class ToneToolbox:
         # are per segment now (see the loop above). Only the global music bed
         # remains a session-wide layer.
         if music is not None:
+            check_envelope_length(env, len(full), self.sr)
             mm = (_MusicStream(music, 1.0, self.sr).read(len(full))
                   * self._global_gain(segments, xfade, music_level, 0,
-                                      len(full))[:, None])
+                                      len(full), env, (0, len(full)))[:, None])
             if duck > 0:
                 mm = mm * _Ducker(duck, self.sr).gains(tones)
             full = self._mix(full, mm)
@@ -1915,15 +2050,20 @@ class ToneToolbox:
             s = out * self.level
             return np.stack([s, s], axis=1)
 
+    @staticmethod
+    def _timeline(lens, nx):
+        """Start and incoming overlap of each segment, plus the actual mixed length."""
+        starts, overlaps, end = [], [], 0
+        for i, n in enumerate(lens):
+            join = min(nx, lens[i-1] - overlaps[-1], n) if i else 0
+            starts.append(end - join)
+            overlaps.append(join)
+            end += n - join
+        return starts, overlaps, end
+
     def _session_layout(self, lens, nx):
-        """Emitted length of each segment and the total (mirrors the pipeline)."""
-        L, out, tail = len(lens), [], 0
-        for k, n in enumerate(lens):
-            h = min(nx, n) if k > 0 else 0
-            keep = min(nx, n - h) if k < L - 1 else 0
-            out.append(h + max(0, n - keep - h))
-            tail = keep
-        return out, sum(out)
+        starts, _, total = self._timeline(lens, nx)
+        return [b-a for a, b in zip(starts, starts[1:] + [total])], total
 
     def _seg_stream_ex(self, seg, block, music_arrays, duck_depth):
         """Segment tone stream, plus the segment's own music (looped) if any,
@@ -2003,14 +2143,15 @@ class ToneToolbox:
         if seg_gen is None:
             seg_gen = lambda seg: self._seg_stream(seg, block)
         nx = self._n(xfade)
-        L = len(segments)
+        lens = [self._n(seg["duration"]) for seg in segments]
+        _, joins, _ = self._timeline(lens, nx)
         tail = None
         for k, seg in enumerate(segments):
-            n = self._n(seg["duration"])
+            n = lens[k]
             rd = self._Reader(seg_gen(seg))
             pos = 0
-            if k > 0 and nx > 0:
-                head = rd.read(min(nx, n))
+            if joins[k]:
+                head = rd.read(joins[k])
                 pos += len(head)
                 m = min(len(tail) if tail is not None else 0, len(head))
                 if m:
@@ -2018,7 +2159,7 @@ class ToneToolbox:
                     yield tail[:m] * (1 - r) + head[:m] * r
                 if len(head) > m:
                     yield head[m:]
-            keep = min(nx, n - pos) if k < L - 1 else 0
+            keep = joins[k+1] if k+1 < len(joins) else 0
             stop = max(pos, n - keep)
             while pos < stop:
                 chunk = rd.read(min(block, stop - pos))
@@ -2032,7 +2173,8 @@ class ToneToolbox:
                        drone=0.0, fade=3.0, xfade=2.0, music=None, music_level=0.25,
                        duck=0.0, progress=None, cancel=None, block=None,
                        rot_rpm=0.0, rot_depth=1.0,
-                       level_drone=False, level_noise=False):
+                       level_drone=False, level_noise=False, global_envelope=None,
+                       global_window=None):
         """Stream a whole session straight to a 16-bit WAV file.
         Constant memory: hours-long sessions are fine. progress(done, total)
         is called per block; cancel is a threading.Event to abort.
@@ -2060,6 +2202,11 @@ class ToneToolbox:
         nx = self._n(xfade)
         lens = [self._n(s["duration"]) for s in segments]
         _, total = self._session_layout(lens, nx)
+        env = checked_envelope(global_envelope) if global_envelope is not None else None
+        offset, env_total = global_window if global_window is not None else (0, total)
+        if offset < 0 or env_total <= 0:
+            raise ValueError("Invalid position or length for the global music timeline")
+        check_envelope_length(env, env_total, self.sr)
         nf = min(self._n(fade), total // 2)
         # load per-segment musics once (path -> array), reused across segments
         music_arrays = {}
@@ -2076,6 +2223,8 @@ class ToneToolbox:
         mlev = (max([music_level] + [float(s.get(k, 0.0) or 0.0) for s in segments
                                      for k in ("global_level", "global_level2")])
                 if music is not None else 0.0)
+        if env is not None:
+            mlev = max(env["level"], env.get("level2", 0.0))
         bound = 0.0
         for s in segments:
             tl = level_peak(s, "tone", 1.0)
@@ -2094,6 +2243,8 @@ class ToneToolbox:
         # Drone and noise are per segment now; nothing global left but the bed.
         dr = nz = None
         mus = _MusicStream(music, 1.0, self.sr) if music is not None else None
+        if mus is not None:
+            mus.pos = offset % mus.n
         gduck = _Ducker(duck, self.sr) if (duck > 0 and mus is not None) else None
         # Always use the per-segment generator now: it carries drone, noise,
         # ducking and rotation, not just music, so it must run even when no
@@ -2116,7 +2267,8 @@ class ToneToolbox:
                         chunk = chunk + nz.read(m)
                     if mus is not None:
                         mm = mus.read(m) * self._global_gain(
-                            segments, xfade, music_level, written, m)[:, None]
+                            segments, xfade, music_level, written, m, env,
+                            (offset, env_total))[:, None]
                         if gduck is not None:
                             mm = mm * gduck.gains(tones)
                         chunk = chunk + mm
@@ -2130,14 +2282,14 @@ class ToneToolbox:
                     # global fade in/out by absolute position
                     if nf:
                         idx = np.arange(written, written + m)
-                        env = np.ones(m)
+                        master_fade = np.ones(m)
                         lo = idx < nf
                         if lo.any():
-                            env[lo] = idx[lo] / nf
+                            master_fade[lo] = idx[lo] / nf
                         hi = idx > (total - nf)
                         if hi.any():
-                            env[hi] = np.maximum(0.0, (total - idx[hi]) / nf)
-                        chunk = chunk * env[:, None]
+                            master_fade[hi] = np.maximum(0.0, (total - idx[hi]) / nf)
+                        chunk = chunk * master_fade[:, None]
                     if not np.isfinite(chunk).all():
                         raise ValueError("Non-finite samples in session mix")
                     data = chunk * gain
@@ -2907,6 +3059,7 @@ class BrainwaveStudio:
         r = 0
         # Second value and shape of Beat level and Music level (3.11.2)
         self.lvl_env, self.lvl_db2, self.lvl_shape, self.lvl_timing = {}, {}, {}, {}
+        self.lvl_preview = {}
         ttk.Label(frm, text="Mode").grid(row=r, column=0, sticky="w", **pad)
         self.mode = tk.StringVar(value="binaural")
         mf = ttk.Frame(frm)
@@ -3137,7 +3290,7 @@ class BrainwaveStudio:
                     "inaudible in practice" if v > -75 else
                     "effectively silent")
             self.lbl_tone_db.config(text=f"{v:.1f} dB  {hint}")
-            if self.ent_tone_db.focus_get() is not self.ent_tone_db:
+            if str(self.ent_tone_db.tk.call("focus")) != str(self.ent_tone_db):
                 self.ent_tone_db.delete(0, "end")
                 self.ent_tone_db.insert(0, f"{v:.1f}")
 
@@ -3174,6 +3327,8 @@ class BrainwaveStudio:
         self.global_music = None
         self.global_music_path = None
         self.global_music_level = 0.25
+        self.session_envelope = None
+        self.session_scope = False
         self.music_name = tk.StringVar(value="(none)")
         ttk.Label(frm, textvariable=self.music_name, foreground="#666",
                   width=22).grid(row=r, column=1, columnspan=2, sticky="w", **pad)
@@ -3212,7 +3367,7 @@ class BrainwaveStudio:
             except Exception:
                 gap = 0.0
             self.lbl_music_db.config(text=f"{db:.1f} dB   ({gap:+.0f} dB vs beat)")
-            if self.ent_music_db.focus_get() is not self.ent_music_db:
+            if str(self.ent_music_db.tk.call("focus")) != str(self.ent_music_db):
                 self.ent_music_db.delete(0, "end")
                 self.ent_music_db.insert(0, f"{db:.1f}")
 
@@ -3250,7 +3405,7 @@ class BrainwaveStudio:
                         variable=self.hear_global).grid(row=0, column=3, padx=(10, 0))
 
     @staticmethod
-    def _shape_picker(parent, enabled, shape, timing):
+    def _shape_picker(parent, enabled, shape, timing, use_ratio=None):
         """Only trapezoids need a timing choice; keep it under the shape."""
         stack = ttk.Frame(parent)
         combo = ttk.Combobox(stack, textvariable=shape, values=LEVEL_SHAPES,
@@ -3258,18 +3413,39 @@ class BrainwaveStudio:
         combo.pack(anchor="w")
         row = ttk.Frame(stack)
         ttk.Label(row, text="Timing %").pack(side="left")
-        ttk.Combobox(row, textvariable=timing, values=tuple(TRAPEZOID_TIMINGS),
-                     state="readonly", width=9).pack(side="left", padx=(3, 0))
+        ratios = ttk.Combobox(row, textvariable=timing, values=tuple(TRAPEZOID_TIMINGS),
+                              state="readonly", width=9)
+        ratios.pack(side="left", padx=(3, 0))
+
+        def custom():
+            value = simpledialog.askstring("Custom trapezoid timing",
+                "Attack / hold / release (%)\nFor example: 7/78/15. The total must be 100.",
+                initialvalue=timing.get(), parent=stack.winfo_toplevel())
+            if value is not None:
+                try:
+                    timing.set("/".join(map(str, _trapezoid_phases(value))))
+                except ValueError as exc:
+                    messagebox.showerror("Invalid timing", str(exc), parent=stack.winfo_toplevel())
+        ttk.Button(row, text="Custom...", command=custom).pack(side="left", padx=(3, 0))
+
+        # A native combobox can own the focus in a Tcl-only popdown while
+        # writing its variable. Refresh once more after Tk commits the choice.
+        def selected(_):
+            stack.after_idle(lambda: stack.event_generate("<<LevelProfileSelected>>"))
+        for control in (combo, ratios):
+            control.bind("<<ComboboxSelected>>", selected, add="+")
 
         def update(*_):
             on = bool(enabled.get())
             combo.configure(state="readonly" if on else "disabled")
-            if on and shape.get() in TRAPEZOIDS:
+            if on and shape.get() in TRAPEZOIDS and (use_ratio is None or use_ratio.get()):
                 row.pack(anchor="w", pady=(2, 0))
             else:
                 row.pack_forget()
         for var in (enabled, shape):
             var.trace_add("write", update)
+        if use_ratio is not None:
+            use_ratio.trace_add("write", update)
         update()
         return stack, combo
 
@@ -3290,7 +3466,10 @@ class BrainwaveStudio:
         ent.pack(side="left", padx=(6, 0))
         picker, _ = self._shape_picker(box, on, shape, timing)
         picker.pack(side="left", padx=(8, 0))
-        lbl = ttk.Label(frm, text="", width=34)
+        label = self.lvl_preview[which] = tk.StringVar(value="")
+        # Negative width = at least 34 characters: a positive width is fixed
+        # and cut the end of a named profile ("trapezoid smooth: ... -36 d").
+        lbl = ttk.Label(frm, textvariable=label, width=-34, wraplength=250, justify="left")
         lbl.grid(row=r, column=3, sticky="w", **pad)
 
         def show(*_):
@@ -3299,22 +3478,20 @@ class BrainwaveStudio:
             except Exception:
                 return
             enabled = bool(on.get())
-            if ent.focus_get() is not ent:
+            sh = shape.get() if shape.get() in LEVEL_SHAPES else "ramp"
+            try:
+                duration = float(self.duration.get())
+            except (ValueError, tk.TclError):
+                duration = None
+            label.set(profile_caption(enabled, sh, v1, v2, timing.get(), duration))
+            # focus_get() resolves Tk's private combobox popdown as a Python
+            # widget and can raise KeyError during a selection.
+            if str(ent.tk.call("focus")) != str(ent):
                 ent.configure(state="normal")        # a disabled entry ignores edits
                 ent.delete(0, "end")
                 ent.insert(0, f"{v2:.1f}")
             ent.configure(state="normal" if enabled else "disabled")
             scale.state(["!disabled"] if enabled else ["disabled"])
-            sh = shape.get() if shape.get() in LEVEL_SHAPES else "ramp"
-            if enabled and sh in TRAPEZOIDS:
-                try:
-                    duration = float(self.duration.get())
-                except (ValueError, tk.TclError):
-                    duration = None  # The duration entry is being edited.
-                lbl.config(text=level_shape_text(sh, v1, v2, timing.get(), duration))
-            else:
-                lbl.config(text=f"{sh}: {level_shape_text(sh, v1, v2)}" if enabled
-                           else "off: constant level")
 
         def typed(_e=None):
             try:
@@ -3325,9 +3502,7 @@ class BrainwaveStudio:
             db2.set(max(-80.0, min(0.0, v)))
         ent.bind("<Return>", typed)
         ent.bind("<FocusOut>", typed)
-        for var in (on, db2, shape, timing, first_db, self.duration):
-            var.trace_add("write", show)
-        show()
+        watch_profile(picker, (on, db2, shape, timing, first_db, self.duration), show)
         return r + 1
 
     def _panel_level_pair(self, which):
@@ -3341,8 +3516,8 @@ class BrainwaveStudio:
     def _level_pair(which, second_db, shape, timing):
         _, k2, ks = LEVEL_KEYS[which]
         pair = {k2: 10.0 ** (second_db / 20.0), ks: shape if shape in LEVEL_SHAPES else "ramp"}
-        if shape in TRAPEZOIDS and timing in TRAPEZOID_TIMINGS and timing != DEFAULT_TIMING:
-            pair[which + "_timing"] = timing
+        if shape in TRAPEZOIDS and timing != DEFAULT_TIMING:
+            pair[which + "_timing"] = "/".join(map(str, _trapezoid_phases(timing)))
         return pair
 
     def _load_level_pair(self, which, seg):
@@ -3429,7 +3604,7 @@ class BrainwaveStudio:
         gsp.bind("<Return>", lambda e: self.apply_global_level())
         self._gl_target = None
         ttk.Label(bm, text="dB").grid(row=0, column=3, padx=(2, 0))
-        self.global_target = tk.StringVar(value="(session)")
+        self.global_target = tk.StringVar(value="(default)")
         ttk.Label(bm, textvariable=self.global_target, foreground="#555").grid(
             row=0, column=4, padx=(4, 0))
         ttk.Button(bm, text="Apply", width=6, command=self.apply_global_level).grid(
@@ -3460,8 +3635,11 @@ class BrainwaveStudio:
             gen, self.global_env, self.global_shape, self.global_timing)
         picker.pack(side="left", padx=(6, 0))
         self.global_env_lbl = tk.StringVar(value="")
-        ttk.Label(gen, textvariable=self.global_env_lbl, foreground="#555").pack(
-            side="left", padx=(6, 0))
+        # Under the row, not beside it: beside it the caption pushed the panel
+        # past the (fixed-size) window and hid "Apply to all".
+        genv_lbl = ttk.Label(bm, textvariable=self.global_env_lbl, foreground="#555",
+                             wraplength=420, justify="left")
+        genv_lbl.grid(row=3, column=0, columnspan=7, padx=(8, 0), sticky="w")
 
         def _show_genv(*_):
             on = bool(self.global_env.get())
@@ -3474,12 +3652,28 @@ class BrainwaveStudio:
             i = self._gl_target
             duration = (self.segments[i]["duration"]
                         if i is not None and 0 <= i < len(self.segments) else None)
-            self.global_env_lbl.set(level_shape_text(sh, d1, d2, self.global_timing.get(),
-                                                     duration) if on else "")
-        for var in (self.global_env, self.global_db, self.global_db2, self.global_shape,
-                    self.global_timing):
-            var.trace_add("write", _show_genv)
-        _show_genv()
+            self.global_env_lbl.set(profile_caption(on, sh, d1, d2, self.global_timing.get(),
+                                                    duration) if on else "")
+            if on:
+                genv_lbl.grid()
+            else:
+                genv_lbl.grid_remove()
+        self._refresh_global_caption = _show_genv
+        watch_profile(picker, (self.global_env, self.global_db, self.global_db2, self.global_shape,
+                               self.global_timing), _show_genv)
+
+        scope_row = ttk.Frame(bm)
+        scope_row.grid(row=4, column=0, columnspan=7, sticky="w", pady=(3, 0))
+        ttk.Button(scope_row, text="Apply to session...", command=self.edit_session_envelope
+                   ).pack(side="left")
+        self.scope_var = tk.BooleanVar(value=False)
+        self.scope_switch = ttk.Checkbutton(scope_row, text="Use session envelope",
+            variable=self.scope_var, command=self.toggle_session_envelope)
+        self.scope_switch.pack(side="left", padx=(6, 0))
+        self.scope_switch.state(["disabled"])
+        self.scope_info = tk.StringVar(value="Global music follows segment levels.")
+        ttk.Label(bm, textvariable=self.scope_info, wraplength=480, justify="left").grid(
+            row=5, column=0, columnspan=7, sticky="w")
 
         b2 = ttk.Frame(frm)
         b2.grid(row=5, column=0, columnspan=4, pady=(2, 0))
@@ -3753,7 +3947,9 @@ class BrainwaveStudio:
             gl = seg.get("global_level")
             gl = self.global_music_level if gl is None else float(gl)
             glob = f" | global {20 * math.log10(max(gl, 1e-6)):+.0f}dB"
-            if seg.get("global_level2") is not None:
+            if self._active_session_envelope() is not None:
+                glob = " | global: session envelope"
+            elif seg.get("global_level2") is not None:
                 glob = " | global " + self._pair_text(20 * math.log10(max(gl, 1e-6)), seg, "global")
         if seg.get("music"):
             ml = float(seg.get("music_level", 0.25))
@@ -3812,7 +4008,7 @@ class BrainwaveStudio:
                 s_["global_level"] = self.global_music_level
             self._refresh_list(select=self._selected_index())
 
-    def _apply_global_music(self, path, level, announce=True):
+    def _apply_global_music(self, path, level, announce=True, envelope=None, scope="segments"):
         """Install a global bed from a path and a linear level. Shared by the
         dialog and by session load/import."""
         try:
@@ -3824,6 +4020,9 @@ class BrainwaveStudio:
         self.global_music = arr
         self.global_music_path = path
         self.global_music_level = level
+        self.session_envelope = envelope
+        self.session_scope = scope == "session" and envelope is not None
+        self._sync_scope()
         self.global_lbl.set(os.path.basename(path))
         self._show_global_target()
         if announce:
@@ -3856,15 +4055,16 @@ class BrainwaveStudio:
         for key, var in (("crossfade", self.xfade_var), ("fade", self.fade_var)):
             var.set(f"{opts.get(key, SESSION_DEFAULTS[key]):g}")
 
+    def _session_window(self, i=None, xfade=None):
+        xfade = self._session_time("crossfade") if xfade is None else xfade
+        starts, _, total = self.tb._timeline(
+            [self.tb._n(s["duration"]) for s in self.segments], self.tb._n(xfade))
+        return (starts[i] if i is not None and 0 <= i < len(starts) else 0), total
+
     def _session_offset(self, i, xfade=None):
         """Sample at which segment i starts in the assembled session (same
         crossfade geometry as the renderer)."""
-        if i is None:
-            return 0
-        if xfade is None:
-            xfade = self._session_time("crossfade")
-        nx = self.tb._n(xfade)
-        return sum(self.tb._n(s_["duration"]) - nx for s_ in self.segments[:i])
+        return self._session_window(i, xfade)[0]
 
     def _level_for(self, i):
         """Global music level under segment i (its own, else the session's)."""
@@ -3880,7 +4080,7 @@ class BrainwaveStudio:
         i = self._selected_index()
         self._gl_target = i
         self.global_db.set(round(20.0 * math.log10(max(self._level_for(i), 1e-6)), 1))
-        self.global_target.set(f"(segment {i + 1})" if i is not None else "(session)")
+        self.global_target.set(f"(segment {i + 1})" if i is not None else "(default)")
         # The segment's second level and shape too; the session has none.
         seg = self.segments[i] if i is not None and 0 <= i < len(self.segments) else {}
         self.global_timing.set(seg.get("global_timing", DEFAULT_TIMING))
@@ -3900,6 +4100,149 @@ class BrainwaveStudio:
         except (tk.TclError, ValueError):
             return {}
         return self._level_pair("global", db2, self.global_shape.get(), self.global_timing.get())
+
+    def _active_session_envelope(self):
+        return getattr(self, "session_envelope", None) if getattr(self, "session_scope", False) else None
+
+    def _sync_scope(self):
+        if not hasattr(self, "scope_switch"):
+            return
+        self.scope_switch.state(["!disabled"] if self.session_envelope is not None else ["disabled"])
+        self.scope_var.set(bool(self.session_scope))
+        if self._active_session_envelope() is None:
+            self.scope_info.set("Global music follows segment levels.")
+            return
+        seconds = self._session_window()[1] / self.SR
+        try:
+            caption = session_caption(self.session_envelope, seconds).replace("\n", " | ")
+        except ValueError as exc:
+            caption = str(exc)
+        self.scope_info.set(f"Whole session ({seconds:g} s): {caption}")
+
+    def _set_scope(self, use_session):
+        self.session_scope = bool(use_session and getattr(self, "session_envelope", None) is not None)
+        self._sync_scope()
+
+    def toggle_session_envelope(self):
+        self._set_scope(self.scope_var.get())
+        self._refresh_list(select=self._selected_index())
+        self.status.set("One envelope follows the full global track." if self.session_scope
+                        else "Restored the global music levels stored on the segments.")
+
+    def _commit_session_envelope(self, raw):
+        env = checked_envelope(raw)
+        if self.segments:
+            check_envelope_length(env, self._session_window()[1], self.SR)
+        self.session_envelope = env
+        self._set_scope(True)
+        self._refresh_list(select=self._selected_index())
+        self.status.set("Applied one envelope across the whole global music track.")
+
+    def edit_session_envelope(self):
+        """Edit the global track independently of the selected segment."""
+        if not self.global_music_path:
+            self.status.set("Choose Set GLOBAL music first.")
+            return
+        owner = self.root.winfo_toplevel()
+        win = tk.Toplevel(owner)
+        win.title("Global music — whole session")
+        win.transient(owner)
+        f = ttk.Frame(win, padding=12)
+        f.grid()
+        def place(label, widget, row):
+            ttk.Label(f, text=label).grid(row=row, column=0, sticky="w", pady=2)
+            widget.grid(row=row, column=1, sticky="w", pady=2)
+        env = getattr(self, "session_envelope", None)
+        def db_string(gain):
+            return f"{20 * math.log10(max(gain, _LEVEL_FLOOR)):.6f}".rstrip("0").rstrip(".") or "0"
+        def value(v):
+            return tk.StringVar(master=win, value=v)
+        d1 = value(db_string(env["level"]) if env else self.global_db.get())
+        d2 = value(db_string(env["level2"]) if env and "level2" in env else self.global_db2.get())
+        enabled = tk.BooleanVar(master=win, value=("level2" in env if env else self.global_env.get()))
+        sh = value(env.get("shape", "ramp") if env else self.global_shape.get())
+        timing = value(env.get("timing", DEFAULT_TIMING) if env else self.global_timing.get())
+        fixed = (("attack_s" in env or "span_s" in env) if env else sh.get() in TRAPEZOIDS)
+        ratio = tk.BooleanVar(master=win, value=not fixed)
+        base = env or {}
+        attack, release = value(base.get("attack_s", 2)), value(base.get("release_s", 2))
+        span, anchor = value(base.get("span_s", 5)), value(base.get("anchor", "end"))
+        seconds = self._session_window()[1] / self.SR
+        ttk.Label(f, text=f"One curve for the entire bed ({seconds:g} s).").grid(
+            row=0, columnspan=2, sticky="w", pady=(0, 6))
+        spin = lambda parent, var: ttk.Spinbox(parent, textvariable=var, from_=-120, to=0,
+                                                increment=1, width=8)
+        place("First level (dB)", spin(f, d1), 1)
+        ttk.Checkbutton(f, text="Second level (dB)", variable=enabled).grid(row=2, column=0, sticky="w")
+        second = spin(f, d2)
+        second.grid(row=2, column=1, sticky="w")
+        picker, _combo = self._shape_picker(f, enabled, sh, timing, ratio)
+        place("Profile", picker, 3)
+        clock = ttk.Frame(f)
+        for label, v in (("Across session", True), ("Fixed seconds", False)):
+            ttk.Radiobutton(clock, text=label, variable=ratio, value=v).pack(side="left")
+        place("Timing", clock, 4)
+        edges, window = ttk.Frame(f), ttk.Frame(f)
+        for parent, items in ((edges, (("Attack (s)", attack), ("Release (s)", release))),
+                              (window, (("Duration (s)", span),))):
+            for label, var in items:
+                ttk.Label(parent, text=label).pack(side="left")
+                ttk.Entry(parent, textvariable=var, width=6).pack(side="left", padx=(3, 8))
+        ttk.Combobox(window, textvariable=anchor, values=("start", "center", "end"),
+                     width=7, state="readonly").pack(side="left")
+        info = value("")
+        ttk.Label(f, textvariable=info, wraplength=420, justify="left").grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=6)
+        def read():
+            def gain(var):
+                db = float(var.get().strip().replace(",", "."))
+                if not math.isfinite(db) or not -120 <= db <= 0:
+                    raise ValueError("Enter levels between -120 and 0 dB.")
+                return 10 ** (db / 20)
+            e = {"level": gain(d1)}
+            if enabled.get():
+                e.update(level2=gain(d2), shape=sh.get())
+                if sh.get() in TRAPEZOIDS:
+                    if ratio.get():
+                        e["timing"] = timing.get()
+                    else:
+                        e.update(attack_s=attack.get().replace(",", "."),
+                                 release_s=release.get().replace(",", "."))
+                elif not ratio.get():
+                    e.update(span_s=span.get().replace(",", "."), anchor=anchor.get())
+            return checked_envelope(e)
+        def apply():
+            try:
+                self._commit_session_envelope(read())
+            except ValueError as exc:
+                info.set(str(exc))
+                return
+            win.destroy()
+        buttons = ttk.Frame(f)
+        buttons.grid(row=7, columnspan=2, sticky="e")
+        commit = ttk.Button(buttons, text="Apply to session", command=apply)
+        commit.pack(side="left")
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="left", padx=(5, 0))
+        def update(*_):
+            second.configure(state="normal" if enabled.get() else "disabled")
+            for radio in clock.winfo_children():
+                radio.state(["!disabled"] if enabled.get() else ["disabled"])
+            edges.grid_remove()
+            window.grid_remove()
+            if enabled.get() and not ratio.get():
+                (edges if sh.get() in TRAPEZOIDS else window).grid(row=5, columnspan=2, sticky="w")
+            try:
+                info.set(session_caption(read(), seconds))
+                commit.state(["!disabled"])
+            except (ValueError, tk.TclError) as exc:
+                info.set(str(exc))
+                commit.state(["disabled"])
+        watch_profile(picker, (d1, d2, enabled, sh, timing, ratio, attack, release, span, anchor),
+                      update)
+        win.bind("<Escape>", lambda _: win.destroy())
+        win.wait_visibility()
+        win.grab_set()
+        win.focus_set()
 
     @staticmethod
     def _set_global_pair(seg, pair):
@@ -3926,6 +4269,7 @@ class BrainwaveStudio:
             return
         self.global_music_level = 10.0 ** (db / 20.0)
         pair = self._global_pair()
+        self._set_scope(False)
         for s_ in self.segments:
             s_["global_level"] = self.global_music_level
             self._set_global_pair(s_, pair)
@@ -3948,13 +4292,18 @@ class BrainwaveStudio:
             return
         lin = 10.0 ** (db / 20.0)
         pair = self._global_pair()
+        was_session = self._active_session_envelope() is not None
+        if target is None and was_session:
+            self.status.set("Select a segment to apply its level, or use Apply to session.")
+            return
+        self._set_scope(False)
         if target is not None and 0 <= target < len(self.segments):
             seg = self.segments[target]
             cur = seg.get("global_level")
             same_pair = ({k: seg[k] for k in ("global_level2", "global_shape", "global_timing") if k in seg}
                          == pair)
             if (cur is not None and abs(20.0 * math.log10(max(cur, 1e-6)) - db) < 0.05
-                    and same_pair):
+                    and same_pair and not was_session):
                 return
             seg["global_level"] = lin
             self._set_global_pair(seg, pair)
@@ -3967,23 +4316,32 @@ class BrainwaveStudio:
         self._refresh_list(select=self._selected_index())
         self.status.set(f"Session global level {db:+.0f} dB (segments without a "
                         f"level of their own)."
-                        + (" A second level goes on segments: select one, or "
-                           "Apply to all." if pair else ""))
+                        + (" Select a segment, use Apply to all, or Apply to session "
+                           "to use the second level." if pair else ""))
 
     def _global_music_dict(self):
         if getattr(self, "global_music_path", None):
-            return {"music": self.global_music_path,
-                    "music_level": self.global_music_level}
+            result = {"music": self.global_music_path, "music_level": self.global_music_level}
+            if getattr(self, "session_envelope", None) is not None:
+                result.update(scope="session" if self.session_scope else "segments",
+                              session_envelope=dict(self.session_envelope))
+            return result
         return None
 
     def _missing_music(self, segs):
         return sorted({os.path.basename(s["music"]) for s in segs
                        if s.get("music") and not os.path.isfile(s["music"])})
 
-    def clear_global_music(self):
+    def _forget_global_bed(self):
         self.global_music = None
         self.global_music_path = None
         self.global_music_level = 0.25
+        self.session_envelope = None
+        self._set_scope(False)
+        self.global_lbl.set("(none)")
+
+    def clear_global_music(self):
+        self._forget_global_bed()
         # Without a global music a per-segment global level means nothing:
         # removed from every segment, so it disappears from the lines and
         # from the saved .seg.
@@ -3992,7 +4350,6 @@ class BrainwaveStudio:
             s_.pop("global_level2", None)
             s_.pop("global_shape", None)
             s_.pop("global_timing", None)
-        self.global_lbl.set("(none)")
         self._refresh_list(select=self._selected_index())
         self._show_global_target()
         self.status.set("Global music removed (and its level from every segment).")
@@ -4099,11 +4456,13 @@ class BrainwaveStudio:
         self._update_total()
 
     def _update_total(self):
+        self._sync_scope()
+        if hasattr(self, "_refresh_global_caption"):
+            self._refresh_global_caption()
         if not self.segments:
             self.total_lbl.set("Total: 0:00")
             return
-        tot = (sum(s["duration"] for s in self.segments)
-               - self._session_time("crossfade") * (len(self.segments) - 1))
+        tot = self._session_window()[1] / self.SR
         tot = max(0, int(round(tot)))
         h, rem = divmod(tot, 3600)
         m, s = divmod(rem, 60)
@@ -4261,8 +4620,8 @@ class BrainwaveStudio:
         for s_ in raw:
             if isinstance(s_, dict) and s_.get("music"):
                 s_["music"] = resolve_music(s_["music"], seg_dir)
-        gm = parse_global_music(file_txt)
         try:
+            gm = parse_global_music(file_txt)
             sess = parse_session_options(file_txt)
         except ValueError as e:
             self.status.set(f"Could not read: {e}")
@@ -4306,12 +4665,17 @@ class BrainwaveStudio:
         """Bring back the global bed stored in a session. When ADDING to a
         session that already has one, the current bed wins: the pieces are
         being assembled into it, not the other way round."""
+        if append and getattr(self, "global_music_path", None):
+            return " (its global music ignored: this session already has one)" if gm else ""
+        if not append and getattr(self, "global_music_path", None):
+            self._forget_global_bed()
+            self._refresh_list(select=self._selected_index())
+            self._show_global_target()
         if not gm:
             return ""
-        if append and getattr(self, "global_music_path", None):
-            return " (its global music ignored: this session already has one)"
         p = resolve_music(gm["music"], base_dir)
-        if self._apply_global_music(p, gm["music_level"], announce=False):
+        if self._apply_global_music(p, gm["music_level"], announce=False,
+                                   envelope=gm.get("session_envelope"), scope=gm.get("scope", "segments")):
             self._refresh_list(select=self._selected_index())   # show the levels
             return f" + global music {os.path.basename(p)}"
         return f" -- global music not found: {os.path.basename(p)}"
@@ -4410,7 +4774,7 @@ class BrainwaveStudio:
         if getattr(self, "_cancel_ev", None) is not None:
             self._cancel_ev.set()
 
-    def _start_stream_job(self, segments, path):
+    def _start_stream_job(self, segments, path, global_window=None):
         """Stream `segments` to `path` in a worker thread, with progress + cancel.
         Non-WAV extensions are written to a temp WAV then converted (ffmpeg)."""
         opts = dict(noise=self._dget(self.noise, 0.0),
@@ -4424,6 +4788,7 @@ class BrainwaveStudio:
                     # edited, and each segment carries its own music inside it.
                     music=self.global_music,
                     music_level=self.global_music_level,
+                    global_envelope=self._active_session_envelope(), global_window=global_window,
                     duck=self._dget(self.duck, 0.0),
                     rot_rpm=self._dget(self.rot_rpm, 0.0),
                     rot_depth=self._dget(self.rot_depth, 1.0),
@@ -4479,6 +4844,7 @@ class BrainwaveStudio:
                     # "Hear global music" can leave it out of this preview.
                     music=self.global_music if self.hear_global.get() else None,
                     music_level=self.global_music_level,
+                    global_envelope=self._active_session_envelope(),
                     duck=self._dget(self.duck, 0.0),
                     rot_rpm=self._dget(self.rot_rpm, 0.0),
                     rot_depth=self._dget(self.rot_depth, 1.0),
@@ -4638,11 +5004,18 @@ class BrainwaveStudio:
                 # Start the bed where it will be when this segment plays in the
                 # session, not at its beginning: in the session the global music
                 # runs on without restarting at each segment.
-                gm.pos = self._session_offset(i) % gm.n
+                offset, total = self._session_window(i)
+                gm.pos = offset % gm.n
                 sel = (self.segments[i] if i is not None and 0 <= i < len(self.segments)
                        else {})
-                audio = audio + self.tb._gain(gm.read(len(audio)), segment_gain(
-                    sel, "global", self._level_for(i), len(audio)))
+                env = self._active_session_envelope()
+                if env is None:
+                    gain = segment_gain(sel, "global", self._level_for(i), len(audio))
+                else:
+                    total = total or self.tb._n(_d)
+                    check_envelope_length(env, total, self.SR)
+                    gain = session_gain(env, self.SR, total, offset, len(audio))
+                audio = audio + self.tb._gain(gm.read(len(audio)), gain)
             # Do NOT normalise to peak here. Peak normalisation rescales the
             # whole mix, so lowering the beat by 20 dB and then dividing by the
             # new peak restores the original balance: the preview sounded
@@ -4664,6 +5037,7 @@ class BrainwaveStudio:
             squeezed = (self.loop.get() and _d > dur
                         and (any(self.lvl_env[w].get() for w in ("tone", "music"))
                              or (self.hear_global.get() and self.global_music is not None
+                                 and self._active_session_envelope() is None
                                  and sel_seg.get("global_level2") is not None)))
             self.status.set(f"Playing... {self.mode.get()} | "
                             f"{self._dget(self.carrier, 200.0):.0f} Hz"
@@ -4699,7 +5073,9 @@ class BrainwaveStudio:
         except Exception as e:
             messagebox.showerror("Invalid settings", str(e))
             return
-        self._start_stream_job([seg], path)
+        window = (self._session_window(i) if self.global_music is not None
+                  and self.segments and self._active_session_envelope() is not None else None)
+        self._start_stream_job([seg], path, global_window=window)
 
 
 def main():
