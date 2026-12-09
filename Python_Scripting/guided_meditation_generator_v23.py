@@ -176,6 +176,10 @@ import torch
 # xtts_clone.py and xtts_settings.py are required beside this script.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xtts_clone as _XC
+import take_guard as _TG
+
+# Extra seeds tried when a take looks broken (--take-guard N, 0 = off).
+TAKE_GUARD_RETRIES = 3
 from xtts_settings import generator_params, ALIASES, LONG_NAMES, validate
 _LAT_CACHE = {}
 
@@ -1252,7 +1256,7 @@ def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
             print(f"  [*] Voice {voice_num}: conditioning cached "
                   f"(gpt={lat_key[2]}s, chunk={lat_key[3]}s, ref={lat_key[4]}s)")
 
-        def render(seed):
+        def render_once(seed):
             _XC.generate(
                 model, clean, config.get('language', 'fr'), _LAT_CACHE[lat_key],
                 temp_file, temperature=xtts_params['temperature'],
@@ -1266,6 +1270,12 @@ def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
                 **({'typical_p': xtts_params['typical_p']} if xtts_params.get('typical_p', 1.) < 1 else {}))
             audio = AudioSegment.from_wav(temp_file)
             return render_voice_chain(audio, config, xtts_params)
+
+        def render(seed):
+            # XTTS sometimes babbles: a guttural pitchless breath, or a take far too
+            # long for its words. Such takes are rendered again with another seed.
+            return _TG.guarded(render_once, clean, float(config.get('speed', 1.0)), seed,
+                               retries=TAKE_GUARD_RETRIES)
 
         seed = xtts_params.get('seed')
         if take_selector and xtts_params.get('do_sample', 1) and xtts_params.get('num_beams', 1) == 1:
@@ -1948,7 +1958,7 @@ def _generate_meditation(text, output_file, voice_files, ambient_file, music_fil
 def main():
     if len(sys.argv) < 4:
         print("Usage: python guided_meditation_generator_v23.py script.txt output.(wav|mp3|flac|ogg) voice1.wav [voice2.wav ...] [music...] [--mp3-bitrate 192] [--mp3-mode cbr|vbr]")
-        print("Explicit roles: script.txt output.wav --voice 1 ref-a.wav ref-b.wav [--voice 2 ref-c.wav] [--ambient bed.wav] [--sound bell.wav] [--voice-takes 1..5]")
+        print("Explicit roles: script.txt output.wav --voice 1 ref-a.wav ref-b.wav [--voice 2 ref-c.wav] [--ambient bed.wav] [--sound bell.wav] [--voice-takes 1..5] [--take-guard 0..5]")
         print("\nVERSION 23 - gpt_cond_len/chunk_len/sound_norm_refs + reverb/noise_gate/pan/limiter + parallel overlay")
         print("\nAUDIO bracket syntax:")
         print("  [N, LANG, speed, vol, eq_low, eq_mid, eq_high, hp, lp, NR, comp, de-ess]")
@@ -1987,7 +1997,7 @@ def main():
     _i = 0
     while _i < len(_raw):
         option, equals, _ = _raw[_i].partition('=')
-        if option in ('--mp3-bitrate', '--mp3-mode', '--voice-takes'):
+        if option in ('--mp3-bitrate', '--mp3-mode', '--voice-takes', '--take-guard'):
             _mp3_args.append(_raw[_i])
             _i += 1
             if not equals and _i < len(_raw):
@@ -2002,7 +2012,10 @@ def main():
                          choices=[128, 160, 192, 256, 320])
     _parser.add_argument('--mp3-mode', default='cbr', choices=['cbr', 'vbr'])
     _parser.add_argument('--voice-takes', type=int, choices=range(1, 6), default=1)
+    _parser.add_argument('--take-guard', type=int, choices=range(0, 6), default=3)
     _known = _parser.parse_args(_mp3_args)
+    global TAKE_GUARD_RETRIES
+    TAKE_GUARD_RETRIES = _known.take_guard
     mp3_bitrate = _known.mp3_bitrate
     mp3_mode    = _known.mp3_mode
 

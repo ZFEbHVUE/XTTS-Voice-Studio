@@ -177,7 +177,7 @@ class CoreTests(unittest.TestCase):
                 def from_wav(cls, path): return cls()
                 def __add__(self, value): return self
             ns = extract_functions('guided_meditation_generator_v23.py', {'generate_sentence_audio'},
-                dict(os=os, _XC=xc, _LAT_CACHE={}, AudioSegment=Audio,
+                dict(os=os, _XC=xc, _LAT_CACHE={}, _TG=type('TG', (), {'guarded': staticmethod(lambda render, text, speed, seed, retries=0: render(seed))}), TAKE_GUARD_RETRIES=3, AudioSegment=Audio,
                      render_voice_chain=lambda a, *args: a))
             params = settings.generator_params(settings.format_block(
                 dict(seed=0, do_sample=0, max_ref_len=45)), {})

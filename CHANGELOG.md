@@ -11,6 +11,23 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.11.5 — 2026-12-09 — Broken takes rendered again
+
+- XTTS sometimes babbles inside a sentence: 1 to 3 s of guttural, pitchless
+  breath, mostly where one call holds two sentences, a `:` or `;`, or a long
+  comma list. The generator now checks every take after the `[]` chain
+  (`take_guard.py`) and renders it again with seed + 1000, + 2000… when it holds
+  0.7 s or more of loud frames with no period between 70 and 450 Hz, or when its
+  speech lasts longer than words / (2.3 × speed) + 1.5 s. After 3 extra seeds it
+  keeps the least broken take and names the sentence to shorten. `--take-guard
+  0..5` sets the number of extra seeds; 0 turns the check off. Takes per phrase
+  checks each of its takes the same way.
+- Measured on two renders of *La mémoire du riff* (voice isolated by
+  subtracting the known bed): six faulty sentences held 0.8 to 1.8 s of
+  pitchless noise, two more ran 1.4 and 2.4 s past the length limit; every other
+  sentence held at most 0.55 s. Heuristic margins: write one sentence per
+  line, without `:` or `;`, and listen.
+
 ## 3.11.4 — 2026-12-05 — Brainwave Studio: global session envelope and live profiles
 
 - Add one optional global music envelope across the assembled session, with

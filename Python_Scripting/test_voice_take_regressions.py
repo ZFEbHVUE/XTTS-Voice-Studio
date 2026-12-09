@@ -242,7 +242,7 @@ class TakeTests(unittest.TestCase):
                 measured.append(audio)
                 return .5 if audio[1] == 42 else .6, recognition()
             ns = extract_functions(GEN, {'generate_sentence_audio'}, dict(
-                os=os, _XC=xc, _LAT_CACHE={}, AudioSegment=reader,
+                os=os, _XC=xc, _LAT_CACHE={}, _TG=type('TG', (), {'guarded': staticmethod(lambda render, text, speed, seed, retries=0: render(seed))}), TAKE_GUARD_RETRIES=3, AudioSegment=reader,
                 render_voice_chain=lambda raw, cfg, xp: ('after effects', raw[1])))
             xp = xtts_settings.generator_params(xtts_settings.format_block(dict(seed=42)), {})
             tts = {1: SimpleNamespace(synthesizer=SimpleNamespace(tts_model=object()))}

@@ -31,6 +31,11 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 
 ## What's new
 
+**3.11.5 — Broken takes rendered again.** XTTS sometimes breathes a guttural,
+pitchless noise inside a sentence. The generator now checks every take and
+renders a broken one again with another seed (up to 3 times, `--take-guard`).
+Write one sentence per line, without `:` or `;`: those are where it happens most.
+
 **3.11.4 — One envelope for the global music.** **Apply to all** repeats a
 profile per segment; **Apply to session...** plays it just once across the bed,
 including when the music file loops. Choose session timing or fixed seconds.
