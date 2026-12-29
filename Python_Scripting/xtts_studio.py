@@ -20,6 +20,7 @@ import math
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _root = None
+_voice_lab = None
 
 # ── Cross-tab hand-off ───────────────────────────────────────────────────────
 # HANDOFF holds the latest result blocks captured from a tool's stdout; TARGETS
@@ -444,6 +445,12 @@ def _make_readonly(widget):
     widget.bind('<ButtonRelease-1>', on_select)
 
 def run_cmd(cmd, console, btn, stop_btn=None, line_callback=None):
+    # Capture Tk variables on the main thread. A job keeps its own model and metrics.
+    session = {}
+    if globals().get('_voice_lab') and len(cmd) >= 2 and os.path.basename(cmd[1]) in (
+        'xtts_pipeline.py', 'xtts_optimize.py', 'voice_comparator.py', 'voice_validator.py',
+        'guided_meditation_generator_v23.py'):
+        session = _voice_lab.environment()
     import time as _t, re as _re
     proc_holder = [None]
     timer_on = [False]
@@ -468,6 +475,7 @@ def run_cmd(cmd, console, btn, stop_btn=None, line_callback=None):
         if _root: _root.after(1000, lambda: _tick(t0, prog))
         try:
             env = os.environ.copy()
+            env.update(session)
             env['PYTHONUNBUFFERED'] = '1'
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -715,12 +723,22 @@ def tab_generator(nb):
     btn_add_voice.config(command=add_gen_voice)
 
     v_voice_takes = tk.StringVar(value='1')
+    v_gen_match = tk.BooleanVar(value=False)
     take_bar = tk.Frame(voices_frame)
     take_bar.pack(anchor='w', padx=4, pady=2)
     tk.Label(take_bar, text="Takes per phrase").pack(side='left')
     ttk.Combobox(take_bar, textvariable=v_voice_takes, width=3, state='readonly',
                  values=['1', '2', '3', '4', '5']).pack(side='left', padx=4)
-    tk.Label(take_bar, text="1 uses the preset take. More takes compare speaker similarity and transcription.",
+    tk.Label(take_bar, text="Use 2-5 sampled takes to rank each sentence with the selected voice metrics.",
+             fg='grey').pack(side='left')
+    v_gen_strength = tk.StringVar(value='100')
+    match_bar = tk.Frame(voices_frame)
+    match_bar.pack(anchor='w', padx=4)
+    tk.Checkbutton(match_bar, text="Match prosody per voice", variable=v_gen_match).pack(side='left')
+    tk.Label(match_bar, text="Strength (%)").pack(side='left', padx=(6, 0))
+    ttk.Combobox(match_bar, textvariable=v_gen_strength, width=5, state='readonly',
+                 values=['25', '50', '75', '100']).pack(side='left', padx=4)
+    tk.Label(match_bar, text="Brings the voice to its references' pitch and range. Pauses are not changed.",
              fg='grey').pack(side='left')
 
     add_row(f, "Ambient",       v_ambient, 4, [("Audio","*.wav *.mp3 *.flac *.ogg"),("All","*.*")], initialdir=DIR_AMBIENT)
@@ -845,6 +863,9 @@ def tab_generator(nb):
                 + f"mp3_bitrate = {v_gen_mp3_bitrate.get()}\n"
                 + f"mp3_mode    = {v_gen_mp3_mode.get()}\n"
                 + f"voice_takes = {v_voice_takes.get()}\n"
+                + f"match_prosody = {int(v_gen_match.get())}\n"
+                + f"prosody_strength = {v_gen_strength.get()}\n"
+                + (_voice_lab.project_options() if globals().get('_voice_lab') else "")
                 + "--- script ---\n"
                 + editor.get('1.0', 'end-1c'))
         except Exception as e:
@@ -890,6 +911,13 @@ def tab_generator(nb):
             else:
                 cfg[k] = v
 
+        if globals().get('_voice_lab'):
+            try:
+                _voice_lab.restore(cfg)
+            except (OSError, ValueError) as exc:
+                log(console, f"[ERR] Project model unavailable: {exc}")
+                return
+
         # Format first: an extension in the output name then sets the list too,
         # as it is the one written at Run.
         if cfg.get('format') in GEN_FORMATS:
@@ -903,6 +931,9 @@ def tab_generator(nb):
             v_gen_mp3_mode.set(cfg['mp3_mode'])
         takes = cfg.get('voice_takes', '1')
         v_voice_takes.set(takes if takes in ('1', '2', '3', '4', '5') else '1')
+        v_gen_match.set(str(cfg.get('match_prosody', '0')) == '1')
+        strength = str(cfg.get('prosody_strength', '100'))
+        v_gen_strength.set(strength if strength in ('25', '50', '75', '100') else '100')
 
         # Rebuild the rows rather than filling the existing ones: the project
         # may hold more or fewer than are on screen.
@@ -1204,7 +1235,8 @@ def tab_generator(nb):
         try:
             n = int(mx.group(0).strip()[1:].split(',')[0])
             refs = split_paths(voice_rows_gen[n-1][1].get()) if 0 < n <= len(voice_rows_gen) else []
-            saved = VP.save(name.strip(), mx.group(0), ma.group(0), source='gui', references=refs)
+            saved = VP.save(name.strip(), mx.group(0), ma.group(0), source='gui', references=refs,
+                            model_dir=_voice_lab.current() if globals().get('_voice_lab') else None)
             _refresh_presets(); v_preset.set(saved)
             _status(f"Preset '{saved}' saved")
         except Exception as e:
@@ -1251,6 +1283,12 @@ def tab_generator(nb):
             return
         if not _restore_preset_refs(d):
             return
+        if globals().get('_voice_lab') and 'model_dir' in d:
+            try:
+                _voice_lab.restore(d)
+            except (OSError, ValueError) as exc:
+                _status(f"Preset model unavailable: {exc}")
+                return
         # A comment line (ignored by the generator) names the voice above the blocks.
         _insert(VP.insert_text(d))
 
@@ -1305,6 +1343,12 @@ def tab_generator(nb):
             return
         if not _restore_preset_refs(e):
             return
+        if globals().get('_voice_lab') and 'model_dir' in e:
+            try:
+                _voice_lab.restore(e)
+            except (OSError, ValueError) as exc:
+                _status(f"Preset model unavailable: {exc}")
+                return
         _insert(VP.insert_text(e))
         bits = [e.get('source', ''), e.get('date', ''), e.get('scores_text', '')]
         _status(f"{e.get('name', os.path.basename(p))} - "
@@ -1634,6 +1678,8 @@ def tab_generator(nb):
             if field.get().strip():
                 cmd += ['--sound', field.get().strip()]
         cmd += ['--voice-takes', v_voice_takes.get()]
+        if v_gen_match.get():
+            cmd += ['--match-prosody', '--prosody-strength', v_gen_strength.get()]
         cmd += ['--mp3-bitrate', v_gen_mp3_bitrate.get(), '--mp3-mode', v_gen_mp3_mode.get()]
         run_cmd(cmd, console, btn, stop_btn)
 
@@ -1937,6 +1983,8 @@ def tab_auto(nb):
     v_a_audbudget = tk.StringVar(value='400')
     v_a_audio_objective = tk.StringVar(value='fidelity')
     v_a_advanced_conditioning = tk.BooleanVar(value=False)
+    v_a_passages = tk.BooleanVar(value=False)
+    v_a_match = tk.BooleanVar(value=False)
     v_a_joint_sampling = tk.BooleanVar(value=False)
     v_a_eq_limit = tk.StringVar(value='4')
     v_a_beam_width = tk.StringVar(value='3')
@@ -2081,12 +2129,16 @@ def tab_auto(nb):
                          "are processed but not saved)",
              fg='grey', font=("Arial", 8)).pack(side='left', padx=(8, 0))
 
-    tk.Label(f, text="Runs curate -> analyse -> optimise -> tone-fit for each voice and"
+    match_row = tk.Frame(f)
+    match_row.grid(row=6, column=0, columnspan=3, sticky='w', padx=6)
+    tk.Checkbutton(match_row, text="Match prosody (extra WAV + F1/F2/F3 report)",
+                   variable=v_a_match).pack(anchor='w')
+    tk.Label(match_row, text="Runs curate -> analyse -> optimise -> tone-fit for each voice and"
                      " prints the final {} / [] blocks to paste. LISTEN to each"
                      " *_pipeline_clone.wav before generating - scores don't hear"
                      " naturalness.",
              fg='gray', font=("Arial", 8), justify='left', wraplength=560,
-             anchor='w').grid(row=6, column=0, columnspan=3, sticky='w', padx=8)
+             anchor='w').pack(anchor='w', padx=2)
 
     v_a_cond = tk.StringVar(value='34')
     v_a_chunks = tk.StringVar(value='4 6 8 10')
@@ -2328,6 +2380,9 @@ def tab_auto(nb):
                    variable=v_a_advanced_conditioning).grid(row=10, column=0, columnspan=3, sticky='w')
     tk.Checkbutton(extra, text='Joint XTTS sampling (12 Sobol candidates, paired seeds)',
                    variable=v_a_joint_sampling).grid(row=11, column=0, columnspan=3, sticky='w')
+    tk.Checkbutton(extra, text='Compare passages from one file (up to 30 extra XTTS renders)',
+                   name='compare_passages', variable=v_a_passages).grid(
+                       row=16, column=0, columnspan=3, sticky='w')
     def _fidelity_setup():
         v_a_prio.set('Resemblance')
         v_a_obj.set('both')
@@ -2344,6 +2399,19 @@ def tab_auto(nb):
                      'keep following "Include speed, pan and limiter" (not ticked by this button).')
     tk.Button(extra, text='Fidelity setup + auto budgets', command=_fidelity_setup, name='fidelity_setup').grid(
         row=12, column=0, columnspan=3, sticky='w', pady=4)
+    def _voice_match_setup():
+        _fidelity_setup()
+        v_a_eq_limit.set('3')
+        v_a_passages.set(True)
+        v_a_match.set(True)
+        lab = globals().get('_voice_lab')
+        if lab:
+            lab.prosody.set(True)
+            lab.second.set(True)
+        log(console, '[*] Voice match: 3 dB EQ limit, single-file passages, prosody, '
+                     'acoustic detail and WeSpeaker alongside ECAPA. The first run may download weights.')
+    tk.Button(extra, text='Voice match + auto budgets', name='voice_match_setup',
+              command=_voice_match_setup).grid(row=17, column=0, columnspan=3, sticky='w', pady=4)
     tk.Label(extra, text='EQ limit (dB)').grid(row=13, column=0, sticky='w')
     tk.Entry(extra, textvariable=v_a_eq_limit, width=8).grid(row=13, column=1, sticky='w', padx=4)
     tk.Label(extra, text='Beam width (when enabled)').grid(row=14, column=0, sticky='w')
@@ -2427,6 +2495,10 @@ def tab_auto(nb):
         cmd += ['--eq-limit', str(eq_limit)]
         if v_a_advanced_conditioning.get():
             cmd += ['--advanced-conditioning']
+        if v_a_passages.get():
+            cmd += ['--compare-passages']
+        if v_a_match.get():
+            cmd += ['--match-prosody']
         if v_a_joint_sampling.get():
             cmd += ['--joint-sampling', '12']
         cmd += ['--max-ref-len', _field(v_a_maxref, 'maxref')]
@@ -3347,9 +3419,99 @@ def tab_pitch(nb):
     v_mfa    = tk.StringVar(value='conda run -n mfa mfa')
     v_tg     = tk.StringVar()
 
-    add_row(f, "Generated audio (.wav)", v_clone,  0, [("WAV","*.wav")], initialdir=DIR_OUTPUT)
-    add_row(f, "Annotated prompt (.txt)", v_txt,  1, [("Text","*.txt"),("All","*.*")], initialdir=DIR_PROMPTS)
-    add_row(f, "Output (.wav)",          v_output, 2, [("WAV","*.wav")], save=True, initialdir=DIR_OUTPUT)
+    v_ref = tk.StringVar()
+    v_same = tk.BooleanVar(value=False)
+    v_silence = tk.BooleanVar(value=True)
+    v_amount = tk.StringVar(value="100")
+    v_ready = tk.StringVar()
+    add_row(f, "Generated audio (.wav)", v_clone, 0, [("WAV","*.wav")], initialdir=DIR_OUTPUT)
+    add_row(f, "Output (.wav)", v_output, 1, [("WAV","*.wav")], save=True,
+            initialdir=DIR_OUTPUT, defaultextension=".wav")
+    box = ttk.LabelFrame(f, text="Match prosody  |  F0, melodic range, endings, pauses and F1 / F2 / F3", padding=5)
+    box.grid(row=2, column=0, columnspan=3, sticky="ew", padx=6, pady=4)
+    add_row(box, "Real reference", v_ref, 0, [("Voice","*.wav *.flac")], initialdir=DIR_VOICES)
+    opts = tk.Frame(box)
+    opts.grid(row=1, column=0, columnspan=3, sticky='w')
+    tk.Checkbutton(opts,text="Same words",variable=v_same).pack(side='left')
+    tk.Checkbutton(opts,text="Adapt pauses",variable=v_silence).pack(side='left',padx=6)
+    tk.Label(opts,text="Strength (%)").pack(side="left")
+    ttk.Combobox(opts,textvariable=v_amount,state="readonly",values=["25","50","75","100"],
+                 width=5).pack(side="left",padx=4)
+    tk.Label(box, text="Use Same words only for the same sentence. Blank output creates a new _prosody.wav.",
+             anchor="w",wraplength=630).grid(row=2,column=0,columnspan=3,sticky="w",padx=5)
+    players = tk.Frame(box)
+    players.grid(row=3, column=0, columnspan=3, sticky='w', padx=4)
+
+    def open_pair():
+        from pathlib import Path
+        lab = globals().get('_voice_lab')
+        model = lab.current() if lab else ""
+        start = Path(SCRIPTS_DIR).parent / "Voice_Lab" / "Runs"
+        if model:
+            run = Path(model).parent
+            start = max((d for d in run.glob("references_*") if (d/"R_1.wav").is_file()),
+                        key=lambda d: d.stat().st_mtime, default=run)
+        active = getattr(lab, "listen_folder", None)
+        if active and (not model or Path(active).parent == Path(model).parent) and (Path(active)/"R_1.wav").is_file():
+            start = Path(active)
+        path = filedialog.askopenfilename(title="Open A, B, C or D from Compare references",
+                                          initialdir=str(start) if start.is_dir() else DIR_OUTPUT,
+                                          filetypes=[("Voice Lab takes", "*.wav")])
+        if not path:
+            return
+        take = Path(path)
+        m = re.fullmatch(r"[ABCD]_(?:raw_)?([0-9]+)\.wav", take.name)
+        if not m:
+            return log(console, "[!] Choose a Voice Lab take such as A_2.wav or B_2.wav.")
+        real = take.with_name("R_"+m.group(1)+".wav")
+        if not real.is_file():
+            return log(console, f"[!] Missing recording next to this take: {real.name}")
+        v_clone.set(str(take))
+        v_ref.set(str(real))
+        v_same.set(True)
+        v_output.set("")
+        log(console, f"[Prosody] Loaded {take.name} and {real.name}. Click Match prosody.")
+    ttk.Button(players,text="Open Voice Lab pair...",command=open_pair).pack(side="left",padx=2)
+
+    def audition(var):
+        path = var.get().strip()
+        if os.path.isfile(path):
+            play_file(path)
+        else:
+            log(console,"[!] No audio file available yet.")
+    for label, var in (("Reference",v_ref),("Before",v_clone),("After",v_ready)):
+        ttk.Button(players,text=label,command=lambda v=var:audition(v)).pack(side="left",padx=2)
+    revision = [0]
+    def clear_ready(*_):
+        revision[0] += 1
+        v_ready.set("")
+    for var in (v_clone,v_ref,v_same,v_silence,v_amount,v_output):
+        var.trace_add("write",clear_ready)
+    def match_now(btn, stop_btn=None):
+        src, ref = v_clone.get().strip(), v_ref.get().strip()
+        if not (os.path.isfile(src) and os.path.isfile(ref)):
+            return log(console, "[ERR] Choose the generated WAV and a real reference.")
+        if os.path.samefile(src,ref):
+            return log(console, "[ERR] Use two different recordings.")
+        cmd = [sys.executable, os.path.join(SCRIPTS_DIR,'prosody_match.py'), src, ref,
+               '--strength',str(float(v_amount.get())/100.)]
+        if v_output.get().strip():
+            cmd += ['--output',v_output.get().strip()]
+        if v_same.get():
+            cmd.append('--same-words')
+        if not v_silence.get():
+            cmd.append('--keep-pauses')
+        v_ready.set("")
+        job = revision[0]
+        def matched(line):
+            if line.startswith("PROSODY_READY: ") and job == revision[0]:
+                v_ready.set(line.split(": ",1)[1].strip())
+        run_cmd(cmd, console, btn, stop_btn, line_callback=matched)
+    make_btn(box, ">  Match prosody", match_now, 4)
+    manual = ttk.LabelFrame(f, text="Manual pitch  |  Apply pitch uses these settings only", padding=4)
+    manual.grid(row=3, column=0, columnspan=3, sticky="ew", padx=6, pady=4)
+    f = manual
+    add_row(f, "Annotated prompt (.txt)", v_txt, 1, [("Text","*.txt"),("All","*.*")], initialdir=DIR_PROMPTS)
 
     tk.Label(f, text="Marks", anchor='w', width=20).grid(row=3, column=0, sticky='w', padx=6, pady=3)
     ttk.Combobox(f, textvariable=v_mode, width=28, state='readonly',
@@ -4358,11 +4520,11 @@ def tab_comparator(nb):
 # ── Main ───────────────────────────────────────────────────────────────────
 
 def main():
-    global _root
+    global _root, _voice_lab
     root = tk.Tk()
     _root = root
     root.title("XTTS Voice Studio")
-    root.geometry("800x780")
+    root.geometry("980x830")
     root.resizable(True, True)
 
     style = ttk.Style()
@@ -4394,11 +4556,14 @@ def main():
     play_btn = tk.Button(player_bar, text="> Play", width=8, bg='#1a6b9e', fg='white', font=('Arial',9,'bold'))
     play_btn.config(command=lambda b=play_btn: play_toggle(v_player_path.get(), b))
     play_btn.pack(side='left', padx=4)
+    from studio_voice_lab import VoiceLab
+    _voice_lab = VoiceLab(root, sys.modules[__name__])
     nb = ttk.Notebook(root)
     nb.pack(fill='both', expand=True, padx=8, pady=8)
 
     tab_generator(nb)
     tab_auto(nb)
+    _voice_lab.tab(nb)
     tab_curate(nb)
     tab_analyser(nb)
     tab_transcribe(nb)

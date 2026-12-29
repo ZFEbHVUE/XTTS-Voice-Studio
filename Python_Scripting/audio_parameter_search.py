@@ -452,3 +452,32 @@ def search_audio(initial, evaluate, *, method='nelder', budget=400,
         progress(f'audio search {count}/{budget}; all {len(space.keys)} free fields tried, '
                  f'{len(report["pruning"]["reverted"])} change(s) pruned')
     return pruned, report
+
+
+def zero_review(report):
+    """Explain final zeros from recorded one-factor trials, not grid intentions."""
+    final = report.get('final_block') or {}
+    trials = report.get('field_trials') or {}
+    held = report.get('held') or {}
+    lines = []
+    for key in ('lp', 'NR', 'comp', 'de-ess', 'reverb', 'noise_gate', 'pan'):
+        if final.get(key) != 0:
+            continue
+        if key in held:
+            detail = 'held: ' + str(held[key])
+        else:
+            passed, failed = [], []
+            for row in trials.get(key) or []:
+                value = row.get('value')
+                if not isinstance(value, (int, float)) or not value:
+                    continue
+                if row.get('status') == 'scored':
+                    passed.append(f'{value:g}')
+                elif row.get('status') == 'failed':
+                    failed.append(f'{value:g}')
+            detail = ('nonzero values scored: ' + ', '.join(passed) if passed
+                      else 'no scored nonzero one-factor trial recorded')
+            if failed:
+                detail += '; failed: ' + ', '.join(failed)
+        lines.append(f'{key} = 0 ({"centered" if key == "pan" else "off"}) - {detail}')
+    return lines

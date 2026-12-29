@@ -180,6 +180,8 @@ import take_guard as _TG
 
 # Extra seeds tried when a take looks broken (--take-guard N, 0 = off).
 TAKE_GUARD_RETRIES = 3
+# --match-prosody: strength of the pitch/range correction (0 = off, 1 = full).
+MATCH_PROSODY = 0.0
 from xtts_settings import generator_params, ALIASES, LONG_NAMES, validate
 _LAT_CACHE = {}
 
@@ -1279,8 +1281,18 @@ def generate_sentence_audio(clean, voice_num, voice_files, tts_instances,
 
         seed = xtts_params.get('seed')
         if take_selector and xtts_params.get('do_sample', 1) and xtts_params.get('num_beams', 1) == 1:
-            return take_selector.choose(render, fingerprints, clean, config.get('language', 'fr'), seed)
-        return render(seed)
+            take = take_selector.choose(render, fingerprints, clean, config.get('language', 'fr'), seed)
+        else:
+            take = render(seed)
+        strength = globals().get("MATCH_PROSODY", 0.0)
+        if strength and take is not None:
+            # Only the selected, isolated voice. Script pauses and sound beds are added later.
+            try:
+                from prosody_match import match_segment
+                return match_segment(take, fingerprints, strength, voice_num)
+            except Exception as exc:
+                print(f"[!] Could not match prosody; using the original take: {exc}")
+        return take
     except FileNotFoundError as e:
         # An external tool is missing (almost always ffmpeg or rubberband).
         # Returning None here drops the sentence, and dropping every sentence
@@ -1669,8 +1681,7 @@ def _generate_meditation(text, output_file, voice_files, ambient_file, music_fil
     # ~2 GB of VRAM per additional voice (critical on 4 GB GPUs).
     _device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[*] TTS device: {_device}")
-    _XC.check_engine()     # names the XTTS package; stops here if spacy is missing
-    shared_tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(_device)
+    shared_tts, _ = _XC.load_xtts(_device)
     _LAT_CACHE.clear()
     print('   [*] Low-level cloning active; reference duration and decode mode '
           'come from each voice block. Seed is reapplied per sentence.')
@@ -1958,7 +1969,7 @@ def _generate_meditation(text, output_file, voice_files, ambient_file, music_fil
 def main():
     if len(sys.argv) < 4:
         print("Usage: python guided_meditation_generator_v23.py script.txt output.(wav|mp3|flac|ogg) voice1.wav [voice2.wav ...] [music...] [--mp3-bitrate 192] [--mp3-mode cbr|vbr]")
-        print("Explicit roles: script.txt output.wav --voice 1 ref-a.wav ref-b.wav [--voice 2 ref-c.wav] [--ambient bed.wav] [--sound bell.wav] [--voice-takes 1..5] [--take-guard 0..5]")
+        print("Explicit roles: script.txt output.wav --voice 1 ref-a.wav ref-b.wav [--voice 2 ref-c.wav] [--ambient bed.wav] [--sound bell.wav] [--voice-takes 1..5] [--take-guard 0..5] [--match-prosody [--prosody-strength 1..100]]")
         print("\nVERSION 23 - gpt_cond_len/chunk_len/sound_norm_refs + reverb/noise_gate/pan/limiter + parallel overlay")
         print("\nAUDIO bracket syntax:")
         print("  [N, LANG, speed, vol, eq_low, eq_mid, eq_high, hp, lp, NR, comp, de-ess]")
@@ -1997,7 +2008,11 @@ def main():
     _i = 0
     while _i < len(_raw):
         option, equals, _ = _raw[_i].partition('=')
-        if option in ('--mp3-bitrate', '--mp3-mode', '--voice-takes', '--take-guard'):
+        if option == '--match-prosody':
+            _mp3_args.append(_raw[_i])
+            _i += 1
+        elif option in ('--mp3-bitrate', '--mp3-mode', '--voice-takes', '--take-guard',
+                        '--prosody-strength'):
             _mp3_args.append(_raw[_i])
             _i += 1
             if not equals and _i < len(_raw):
@@ -2013,8 +2028,12 @@ def main():
     _parser.add_argument('--mp3-mode', default='cbr', choices=['cbr', 'vbr'])
     _parser.add_argument('--voice-takes', type=int, choices=range(1, 6), default=1)
     _parser.add_argument('--take-guard', type=int, choices=range(0, 6), default=3)
+    _parser.add_argument('--match-prosody', action='store_true')
+    _parser.add_argument('--prosody-strength', type=int, choices=range(1, 101), default=100,
+                         metavar='1..100')
     _known = _parser.parse_args(_mp3_args)
-    global TAKE_GUARD_RETRIES
+    global TAKE_GUARD_RETRIES, MATCH_PROSODY
+    MATCH_PROSODY = _known.prosody_strength / 100.0 if _known.match_prosody else 0.0
     TAKE_GUARD_RETRIES = _known.take_guard
     mp3_bitrate = _known.mp3_bitrate
     mp3_mode    = _known.mp3_mode

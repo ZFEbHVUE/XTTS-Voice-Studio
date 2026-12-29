@@ -22,6 +22,8 @@ XTTS Voice Studio is a personal production suite for:
 - **Generating binaural, isochronic and monaural beats** and physically modelled
   singing bowls, as multi-segment sessions with per-mode control — see
   [BRAINWAVE.md](BRAINWAVE.md)
+- **Fine-tuning XTTS** on one voice and matching a clone's pitch and range to its
+  reference — see [VOICE_LAB.md](VOICE_LAB.md)
 
 Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) or directly from the command line.
 
@@ -30,6 +32,14 @@ Every tool is accessible through a single Tkinter interface (`xtts_studio.py`) o
 ---
 
 ## What's new
+
+**3.12.0 — Voice Lab.** A new **[Train] Voice** tab fine-tunes XTTS on one voice:
+cut and transcribe recordings, review them, train, then compare with the original
+model. A list under the player selects the model for every tool. **Match prosody**
+brings a clone's pitch and range to its reference, for one take ([Pit]), beside
+each pipeline result, or for a whole script ([Gen]), where sentences keep their own
+intonation. Optional extra scores: prosody and a second speaker model. Training
+needs coqui-tts 0.28. See [VOICE_LAB.md](VOICE_LAB.md).
 
 **3.11.5 — Broken takes rendered again.** XTTS sometimes breathes a guttural,
 pitchless noise inside a sentence. The generator now checks every take and
@@ -681,6 +691,8 @@ XTTS-Voice-Studio/
 │   ├── rvc_convert.py                      # Timbre conversion via a trained Applio/RVC model
 │   ├── vowel_pitch.py                      # Vowel-level pitch editing ([Pit])
 │   ├── apply_pitch_to_clone.py             # Word-level pitch tags on a clone
+│   ├── prosody_match.py                    # Pitch and range matched to a reference ([Pit], [Gen], [Auto])
+│   ├── studio_voice_lab.py, xtts_train.py  # Fine-tuning ([Train], see VOICE_LAB.md)
 │   ├── brainwave_studio.py                 # Beats and singing bowls ([Wav], see BRAINWAVE.md)
 │   ├── chatterbox_ab.py                    # A/B sample vs Chatterbox (own env, see below)
 │   ├── listening_test.py                   # Blind A/B listening test + binomial sign test
@@ -703,6 +715,7 @@ XTTS-Voice-Studio/
 ├── install.sh                              # Both (--coqui for the second; --launcher-only)
 ├── README.md
 ├── FIDELITY.md
+├── VOICE_LAB.md
 └── CHANGELOG.md
 ```
 
@@ -727,6 +740,10 @@ Generates guided meditation audio from a text script with pause markers and voic
   (small, on the CPU) hears the expected language, its word error rate is no
   worse and its ASR score drops by 0.03 at most. Sampled decoding only; 2 to 5
   times the render time. Heuristic margins: listen
+- **Match prosody per voice** (`--match-prosody`, `--prosody-strength 1..100`, saved
+  in `.med` projects). Off by default. Brings each voice to the pitch and range of its
+  references; sentences keep their own intonation and pauses are not changed. Try 50 %
+  if the voice sounds processed
 - **Presets with their references**: inserting a preset whose reference files
   moved asks where each one is, in order, or cancels the insertion
 - **Checked before rendering**: a script that switches to a voice without a
@@ -1068,9 +1085,16 @@ accepted but no longer used.
 the original timeline — silence where the *other* person speaks — so both files
 come out near the full duration. Set it to `0` for compact files.
 
+### [Train] Voice
+
+Fine-tunes XTTS on one voice and compares the result with the original model: see
+[VOICE_LAB.md](VOICE_LAB.md).
+
 ### [Pit] Pitch
 
-Applies pitch correction to cloned voice audio.
+- **Match prosody**: brings a take's pitch, range and pauses to a real recording and
+  writes a separate WAV and a report ([VOICE_LAB.md](VOICE_LAB.md#match-prosody))
+- **Manual pitch**: applies the pitch marks and shifts you set
 
 ### [Vid] Video→Audio
 

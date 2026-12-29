@@ -71,6 +71,7 @@ class RoutingTests(unittest.TestCase):
             editor=Mock(get=lambda *a: ''), v_script=var('s.txt'), v_output=var('x.wav'),
             voice_rows_gen=[(None, var(''), None), (None, var(first), None)],
             music_rows_gen=[(None, var(bell), None)], v_ambient=var(bed), v_voice_takes=var('3'),
+            v_gen_match=var(False), v_gen_strength=var('100'),
             v_gen_mp3_bitrate=var('192'), v_gen_mp3_mode=var('cbr'), v_gen_format=var('wav'),
             output_with_extension=lambda name, fmt: (name, None), split_paths=lambda s: [s] if s else [],
             sys=SimpleNamespace(executable='python'), os=os, SCRIPTS_DIR=str(HERE),

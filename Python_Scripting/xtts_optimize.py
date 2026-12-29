@@ -662,6 +662,9 @@ def main():
                     help='Candidate gpt_cond_len values, e.g. "6 10 15 20 30"')
     ap.add_argument("--gpt-chunks", default="4 6 8 10",
                     help='Candidate gpt_cond_chunk_len values, e.g. "4 6 8 10"')
+    ap.add_argument('--compare-passages', action='store_true',
+                    help='Audition separate passages of one reference before sampling '
+                         '(two probe sentences, first three seeds, up to 30 additional renders)')
     ap.add_argument('--advanced-conditioning', action='store_true',
                     help='Also search a separate decoder speaker-reference cap and CPU reference trimming')
     ap.add_argument('--speaker-ref-lens', default='',
@@ -675,6 +678,12 @@ def main():
                     help="If multiple refs are supplied, test useful subsets (default ON)")
     ap.add_argument("--no-search-ref-sets", dest="search_ref_sets",
                     action="store_false")
+    ap.add_argument('--prosody', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_PROSODY') == '1',
+                   help='Score intonation, pitch range, pace, pauses and acoustic profile')
+    ap.add_argument('--second-speaker', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_SECOND') == '1',
+                   help='Use WeSpeaker ResNet34-LM in addition to ECAPA')
     args = ap.parse_args()
     if not 0 <= args.joint_sampling <= 64:
         ap.error('joint-sampling must be in 0..64')
@@ -798,6 +807,11 @@ def main():
     print(f"  Objective  : {args.w_accent:.2f}.accent + "
           f"{args.w_identity:.2f}.{_second}")
     print(f"  Budgets    : conditioning {args.cond_budget} gens + sampling {args.budget} gens")
+    passage_limit = 0
+    if args.compare_passages:
+        from reference_passages import MAX_RENDERS, compare_passages, summary
+        passage_limit = MAX_RENDERS
+        print(f"  Passages   : up to {passage_limit} additional renders, single file only")
     print(f"  Search text: {len(probe_texts)} sentence(s); hold-out {len(holdout_texts)}")
     plan_start = {a: float(xtts.get(a, GRID[a][len(GRID[a]) // 2])) for a in GRID}
     planned = sampling_plan(len(seeds), args.keep_seeds, len(probe_texts), plan_start,
@@ -877,7 +891,14 @@ def main():
                       "falling back to identity")
                 args.objective = 'identity'
 
+        judge = None
+        if args.prosody or args.second_speaker:
+            import voice_expression as expr
+            judge = expr.ExpressionJudge(all_refs, args.prosody, args.second_speaker)
+            print(f"  Extended ranking: prosody={args.prosody}, WeSpeaker={args.second_speaker}. "
+                  "The pronunciation weight is unchanged.")
         sample_evals = [0]
+        passage_evals = [0]
         cond_evals = [0]
         holdout_evals = [0]
         score_cache = {}
@@ -937,6 +958,7 @@ def main():
         current_stage = {"name": None}
         cut_stages = {}
         budget_name = {"cond": "conditioning budget (--cond-budget)",
+                       "passage": "passage comparison budget",
                        "sample": "sampling budget (--budget)",
                        "holdout": "hold-out budget"}
 
@@ -966,8 +988,10 @@ def main():
             if k in score_cache:
                 return score_cache[k]
 
-            counter = {"cond": cond_evals, "sample": sample_evals, "holdout": holdout_evals}[phase]
+            counter = {"cond": cond_evals, "sample": sample_evals,
+                       "passage": passage_evals, "holdout": holdout_evals}[phase]
             limit = {"cond": args.cond_budget, "sample": args.budget,
+                     "passage": passage_limit,
                      "holdout": len(holdout_texts)}[phase]
             if counter[0] + len(texts) > limit:
                 note_cut(phase, counter[0], limit)
@@ -1008,6 +1032,7 @@ def main():
                 if seen is not None:
                     ps, ident, second = seen["ps"], seen["ident"], seen["second"]
                     same.append(seen["label"])
+                    extra = seen.get("expression")
                 else:
                     ps = pron.score(wav, lang=lang, target_text=spoken_text(txt))
                     ident = enc.cosine(ref_emb, enc.embed(wav))
@@ -1039,9 +1064,16 @@ def main():
                         else:
                             timbre_takes['measured'] += 1
                         second = ts if args.objective == 'timbre' else 0.5 * float(ident) + 0.5 * ts
+                    extra = None
+                    if judge:
+                        try:
+                            extra = judge.evaluate(wav)
+                        except ValueError as exc:
+                            extra = {'invalid': str(exc)}
+                        second = expr.rank(second, extra)
                     if digest:
                         audio_seen[(digest, txt)] = {"ps": ps, "ident": ident,
-                                                     "second": second, "label": label}
+                                                     "second": second, "label": label, "expression": extra}
                 frs.append(float(ps["score"]))
                 ids.append(float(ident))
                 tms.append(second)
@@ -1049,6 +1081,7 @@ def main():
                 details.append({
                     "text": txt, "accent": frs[-1], "identity": float(ident),
                     "second": float(second), "score": per[-1],
+                    **({"expression": extra} if extra is not None else {}),
                     "heard": ps.get("text") or "", "detected": ps.get("detected") or "",
                     "lang_prob": float(ps.get("lang_prob") or 0.0),
                     "wer": None if ps.get("wer") is None else float(ps["wer"]),
@@ -1102,6 +1135,8 @@ def main():
             print(f"  [{phase[0].upper()}{counter[0]:>3}] {ctag} | "
                   f"seed={seed:>3} t={prm['temp']:.3f} -> "
                   f"score={score:.3f} (acc={fr:.3f} id={identity:.3f}){dup}")
+            if judge:
+                print("          " + " | ".join(expr.line(d['expression']) for d in details))
             return rec
 
         # Draw-to-draw noise per evaluation, by phase. Measured whenever the
@@ -1529,6 +1564,19 @@ def main():
                 'typical_p': start['typical_p'],
             }
 
+        passage_report = None
+        if args.compare_passages:
+            if not args.search_conditioning or len(all_refs) != 1:
+                reason = "conditioning disabled" if not args.search_conditioning else "multiple references"
+                passage_report = dict(status="skipped", reason=reason, adopted=False)
+            else:
+                fixed = P(start["temp"])
+                cwin, passage_report = compare_passages(
+                    cwin, probe_texts, seeds, tmpdir,
+                    lambda seed, texts, c: evaluate(seed, fixed, texts, c, phase="passage"))
+            print("  " + summary(passage_report))
+            print(f"  Passage renders: {passage_evals[0]}/{passage_limit} (separate budget)")
+
         def screen_seeds(params, stage):
             """Every seed at the same settings: the candidates of the seed
             choice AND the measurement of the sampling noise."""
@@ -1856,6 +1904,15 @@ def main():
             "holdout_alerts": [{"sentence": k, "reason": why}
                                for k, why in ((held or {}).get("alerts") or [])],
         }
+        if judge:
+            result["expression"] = {
+                "source": "holdout" if held else "search",
+                "measurements": [d["expression"] for d in (held or best)["details"]]}
+        if os.getenv("XTTS_STUDIO_MODEL"):
+            result["model_dir"] = os.path.abspath(os.environ["XTTS_STUDIO_MODEL"])
+        if passage_report is not None:
+            result['passage_comparison'] = passage_report
+            result['generations']['passages'] = passage_evals[0]
         if args.result_json:
             result['joint_sampling'] = joint_report
             result_path = os.path.abspath(args.result_json)

@@ -143,6 +143,11 @@ def paired_decision(rows, min_gain=.005, identity_tolerance=.015):
         if not all(math.isfinite(float(x)) for x in (gain, delta,
                 base['clipped_fraction'], candidate['clipped_fraction'])):
             return dict(adopted=False, reasons=['non-finite validation metric'])
+        if 'wespeaker' in base.get('expression', {}):
+            old = base['expression']['wespeaker']
+            new = candidate.get('expression', {}).get('wespeaker', float('nan'))
+            if not math.isfinite(new-old) or new-old < -identity_tolerance:
+                reasons.append('WeSpeaker similarity decreased or missing')
         gains.append(gain); identity_gains.append(delta)
         before, after = row['base_asr'], row['candidate_asr']
         asr_numbers = [d.get(k) for d in (before, after) for k in ('score', 'wer')]

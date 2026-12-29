@@ -265,6 +265,14 @@ def read_file(path):
         m = re.search(rf'^\s*#\s*{key}\s*:\s*(.+)$', raw, re.M)
         if m:
             e[field] = m.group(1).strip()
+    selected = re.search(r'^\s*#\s*Studio model JSON:\s*(.+)$', raw, re.M)
+    if selected:
+        try:
+            value = json.loads(selected.group(1))
+            if isinstance(value, str):
+                e['model_dir'] = value
+        except ValueError:
+            pass
     refs = re.search(r'^\s*#\s*Clone references\s*:\s*(.+)$', raw, re.M)
     if refs:
         try:
@@ -312,7 +320,7 @@ def get(name):
 
 
 def save(name, xtts, audio, reference=None, source='tool', scores=None,
-         note=None, acoustics=None, overwrite=True, references=None, info=None):
+         note=None, acoustics=None, overwrite=True, references=None, info=None, model_dir=None):
     """Write one preset file. Returns the name actually used.
 
     info: {section title: line or list of lines}, written below the two blocks
@@ -331,6 +339,10 @@ def save(name, xtts, audio, reference=None, source='tool', scores=None,
     when = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     lines = [f"# Voice preset: {_one_line(final)}",
              f"# Source    : {_one_line(source)}  |  {when}"]
+    if model_dir is None and source in ("pipeline", "comparator"):
+        model_dir = os.environ.get("XTTS_STUDIO_MODEL", "")
+    if model_dir is not None:
+        lines.append("# Studio model JSON: " + json.dumps(str(model_dir), ensure_ascii=False))
     if reference:
         lines.append(f"# Reference : {_one_line(reference)}")
     if references:

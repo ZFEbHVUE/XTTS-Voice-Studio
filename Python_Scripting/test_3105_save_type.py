@@ -331,7 +331,7 @@ class StudioTests(_GuiBase):
 
     def test_the_annotated_prompt_field_opens_in_prompts(self):
         src = Path(self.s.__file__).read_text(encoding='utf-8')
-        self.assertIn('add_row(f, "Annotated prompt (.txt)", v_txt,  1, [("Text","*.txt"),("All","*.*")], '
+        self.assertIn('add_row(f, "Annotated prompt (.txt)", v_txt, 1, [("Text","*.txt"),("All","*.*")], '
                       'initialdir=DIR_PROMPTS)', src)
 
 

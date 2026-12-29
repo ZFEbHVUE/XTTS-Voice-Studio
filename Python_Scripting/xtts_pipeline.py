@@ -141,6 +141,10 @@ def _preset_info(args, r):
     if r.get('cut'):
         run.append('[!] stages cut short by the budget: ' + ', '.join(r['cut']))
     info['Run'] = run
+    if r.get('prosody_file'):
+        info['Matched listening copy'] = [
+            r['prosody_file'], 'Separate post-process; the blocks and the scores describe the original fit.',
+            'For new sentences, enable Match prosody in Generator (voice profile only).']
 
     cur = r.get('curation') or {}
     if r.get('clips'):
@@ -171,6 +175,9 @@ def _preset_info(args, r):
         verdict = f"adopted {c.get('winner')}" if c.get('adopted') else f"kept the base {c.get('base')}"
         cond.append(f"confirmation on seeds {' '.join(str(x) for x in c['seeds'])}: {verdict} "
                     f"(best candidate {gain:+.3f} over the base, bar {c['bar']:.3f})")
+    if opt.get('passage_comparison'):
+        from reference_passages import summary
+        cond.append(summary(opt['passage_comparison']))
     if cond:
         info['Conditioning'] = cond
 
@@ -211,11 +218,21 @@ def _preset_info(args, r):
             if rep.get('adoption_tolerance') is not None:
                 lines.append(f"bar on {'three paired' if fidelity else 'two other'} sentences: {rep['adoption_tolerance']:.4f} "
                              '(heuristic threshold, not a statistical confidence interval)')
+            lines.extend(APS.zero_review(rep))
+            if rep.get('expression_ranking'):
+                ex = rep['expression_ranking']
+                lines.append(f"Extended ranking: prosody={ex['prosody']}, WeSpeaker={ex['wespeaker']}")
             if APS.stop_line(rep):
                 lines.append(APS.stop_line(rep))
         if r.get('report'):
             lines.append(f"report: {r['report']}")
         info['Audio search'] = lines
+    if opt.get('expression'):
+        from voice_expression import line
+        ex = opt['expression']
+        info['Voice expression'] = [f"{ex['source']}: {line(item)}" for item in ex['measurements']]
+    if opt.get('model_dir'):
+        info['Run'].append("XTTS model: " + opt['model_dir'])
     if opt.get('joint_sampling'):
         joint = opt['joint_sampling']
         info['Joint XTTS sampling'] = [f"{joint.get('method')}: {joint.get('screened')} candidates",
@@ -357,6 +374,25 @@ def join_clips(paths, out_path, gap=JOIN_GAP_S):
     return out_path
 
 
+def _match_output(result):
+    """Keep the original tone fits, scores and reusable parameter blocks intact."""
+    from prosody_match import reference_profile, match_file
+    interval = (result.get('fit') or {}).get('interval')
+    references = [result['target']] if interval else result['references']
+    try:
+        profile = reference_profile(references, interval)
+    except Exception as exc:
+        print(f"[!] Prosody reference unavailable; kept the original fits: {exc}")
+        return
+    for row in [result, *result.get('alternatives', [])]:
+        try:
+            report = match_file(row['clone'], references, same_words=bool(interval),
+                                interval=interval, profile=profile)
+            row['prosody_file'] = report['output']
+        except Exception as exc:
+            print(f"[!] Prosody skipped for {row['clone']}; original preserved: {exc}")
+
+
 def main():
     # allow_abbrev=False: --fidelity decides what the user chose by reading the
     # option names on the command line. An abbreviation ('--obj identity') would
@@ -389,6 +425,9 @@ def main():
                         "too short to supply more.")
     p.add_argument('--cond-budget', type=int, default=34)
     p.add_argument('--gpt-chunks', default='4 6 8 10')
+    p.add_argument('--compare-passages', action='store_true',
+                   help='Compare two or three passages from a single reference and their group '
+                        '(two search sentences, first three seeds; up to 30 extra XTTS renders)')
     p.add_argument('--advanced-conditioning', action='store_true',
                    help='Search independent speaker embedding cap and reference silence trimming')
     p.add_argument('--speaker-ref-lens', default='')
@@ -486,6 +525,14 @@ def main():
                    help='Optimiser: also probe beam-search/greedy decoding on the winner')
     p.add_argument('--whisper-model', default='small')
     p.add_argument('--device', default=None, help='cpu or cuda (default: auto)')
+    p.add_argument('--prosody', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_PROSODY') == '1',
+                   help='Score intonation, pitch range, pace, pauses and acoustic profile')
+    p.add_argument('--match-prosody', action='store_true',
+                   help='Also create a matched WAV and F0/pauses/formant report for each tone fit')
+    p.add_argument('--second-speaker', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_SECOND') == '1',
+                   help='Use WeSpeaker ResNet34-LM in addition to ECAPA')
     args = p.parse_args()
     if args.fidelity:
         explicit = {arg.split('=', 1)[0] for arg in sys.argv[1:]}
@@ -680,6 +727,11 @@ def main():
                '--probe-texts', str(args.probe_texts)]
         if args.max_ref_lens.strip():
             cmd += ['--max-ref-lens', args.max_ref_lens]
+        lab_flags = (['--prosody'] if args.prosody else []) + (
+            ['--second-speaker'] if args.second_speaker else [])
+        cmd.extend(lab_flags)
+        if args.compare_passages:
+            cmd += ['--compare-passages']
         if args.advanced_conditioning:
             cmd += ['--advanced-conditioning']
         if args.joint_sampling:
@@ -768,7 +820,7 @@ def main():
         # What every tone fit of this voice shares, the further ones included.
         holdout = (cmd[cmd.index('--holdout-text'):cmd.index('--holdout-text') + 2]
                    if '--holdout-text' in cmd else [])
-        shared = ['--eq-limit', str(args.eq_limit)]
+        shared = ['--eq-limit', str(args.eq_limit)] + lab_flags
         if args.unseen_text:
             shared += ['--unseen-text', args.unseen_text]
         if args.target_dbfs is not None:
@@ -875,6 +927,8 @@ def main():
                             confirmation=_confirm, search_failed=search_failed,
                             opt=_opt, xtts_prior=xtts_prior, audio_prior=audio_block,
                             curation=curation, fit=_fit, report=_report, timbre=_timbre))
+        if args.match_prosody:
+            _match_output(results[-1])
 
     # ── Final recap ───────────────────────────────────────────────────────────
     print(f"\n\n{'='*70}\n  [*] PIPELINE COMPLETE — READY TO PASTE\n{'='*70}")
@@ -884,6 +938,28 @@ def main():
         print(f"  {r['xtts']}")
         print(f"  {r['audio']}")
         print('# Clone references: ' + json.dumps(r['references']))
+        if r['opt'].get('expression'):
+            from voice_expression import line
+            ex = r['opt']['expression']
+            for row in ex['measurements']:
+                print(f"  # {ex['source']}: {line(row)}")
+        if r['opt'].get('passage_comparison'):
+            from reference_passages import summary
+            print('  # ' + summary(r['opt']['passage_comparison']))
+        if args.optimise_audio == 'none':
+            print('  # Audio search off: tone fit only; no separate effect trials.')
+        else:
+            import audio_parameter_search as APS
+            rep = _read_json(r['report']) if r.get('report') else None
+            if not rep:
+                print('  # Audio search: no readable report; trials unknown.')
+            elif rep.get('error'):
+                print('  # Audio search failed; kept the tone fit: ' + _ml(rep['error']))
+            else:
+                verdict = 'adopted' if rep.get('adopted') else 'not adopted; kept the tone fit'
+                print(f"  # Audio search: {verdict}. Report: {r['report']}")
+                for line in APS.zero_review(rep):
+                    print('  # ' + line)
         if r.get('cut'):
             print(f"  # [!] Optimiser stages cut short by the budget: "
                   f"{', '.join(r['cut'])} -- raise --budget / --cond-budget")
@@ -898,6 +974,8 @@ def main():
                 print(f"  # The screening's {c['screening_winner']} won on one draw only: "
                       f"not confirmed")
         print(f"  # Listen before generating: {r['clone']}")
+        if r.get('prosody_file'):
+            print(f"  # Matched listening copy (outside the audio block): {r['prosody_file']}")
         if r.get('timbre') and _timbre_recap(r['timbre']):
             print(f"  # {_timbre_recap(r['timbre'])}")
         kept = [u.get('wav') for u in r.get('unseen') or [] if u.get('wav')]
@@ -911,6 +989,8 @@ def main():
             print(f"  # [!] Audio search failed ('{failure['weighting']}' fit): its [] is "
                   f"the tone fit -- see {failure['report'] or 'the comparator log'}")
         for a in r.get('alternatives') or []:
+            if a.get('prosody_file'):
+                print(f"  # Matched {a['weighting']} copy: {a['prosody_file']}")
             # Commented out: pasting the recap must give one [] per voice.
             print(f"  # Same clone, tone fit with EQ weighting '{a['weighting']}' instead "
                   f"of '{r['weighting']}': {a['clone']}")

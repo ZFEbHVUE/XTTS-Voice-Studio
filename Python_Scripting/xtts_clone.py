@@ -79,8 +79,11 @@ def check_engine(verbose=True):
 def load_xtts(device=None):
     import torch
     check_engine()
-    from TTS.api import TTS
     device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    if os.getenv("XTTS_STUDIO_MODEL"):
+        from studio_model import load_local
+        return load_local(os.environ["XTTS_STUDIO_MODEL"], device)
+    from TTS.api import TTS
     tts = TTS('tts_models/multilingual/multi-dataset/xtts_v2').to(device)
     return tts, tts.synthesizer.tts_model
 

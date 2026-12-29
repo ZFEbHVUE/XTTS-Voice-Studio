@@ -11,6 +11,32 @@ measured. The [README](README.md) describes how the tools work now.
 
 ---
 
+## 3.12.0 — 2026-12-29 — Voice Lab: fine-tuning, prosody matching, extra scores
+
+- **[Train] Voice**: prepare and review a corpus, fine-tune the XTTS GPT with the
+  coqui-tts 0.28 trainer, reload the export strictly, compare it with the original.
+  The run works on a copy of the base model. Low VRAM trains 13.7 of 518 million
+  parameters, for 4 GB cards. A model list under the player applies to every tool;
+  presets and `.med` projects save the choice.
+- **Match prosody** (`prosody_match.py`): pitch median, range and endings matched
+  to a reference by Praat overlap-add, in [Pit], beside each pipeline fit
+  (`--match-prosody`) and per sentence in [Gen]. Four real phrases shifted by +3
+  and -2 semitones came back within 2 Hz of the original.
+- In [Gen], matching each sentence to the reference median made the reading
+  monotone: on 68 sentences the spread of sentence medians fell from 1.47 to 0.20
+  semitone, and 67 takes changed although the voice was its own reference. The
+  offset is now measured on the voice (median of the sentences so far) and each
+  sentence keeps its own distance to it, up to 1 semitone: spread 0.78, 34 takes
+  untouched. A voice 3.4 semitones too high comes from 239 to 200 Hz (target 195)
+  with its spread kept. Pauses are left to the script. `--prosody-strength 1..100`.
+- Optional prosody, acoustic and WeSpeaker ResNet34-LM scores in the optimiser, the
+  fidelity audio search and Takes per phrase; comparison of separate passages of
+  one reference; the report lists the trials behind each effect left at zero.
+- `Voice_Lab/` (recordings, corpora, weights) added to `.gitignore`.
+- Not measured: the gain of a trained model on a real voice, and WeSpeaker with its
+  weights. Off by default: with nothing ticked and the original model, a render is
+  the 3.11.5 one.
+
 ## 3.11.5 — 2026-12-09 — Broken takes rendered again
 
 - XTTS sometimes babbles inside a sentence: 1 to 3 s of guttural, pitchless

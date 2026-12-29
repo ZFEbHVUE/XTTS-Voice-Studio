@@ -818,6 +818,12 @@ def main():
                    help='Skip the extra generation that measures identity on UNSEEN '
                         'text (the figure that matches real usage)')
     p.set_defaults(fit_dynamics=True)
+    p.add_argument('--prosody', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_PROSODY') == '1',
+                   help='Score intonation, pitch range, pace, pauses and acoustic profile')
+    p.add_argument('--second-speaker', action='store_true',
+                   default=os.getenv('XTTS_STUDIO_SECOND') == '1',
+                   help='Use WeSpeaker ResNet34-LM in addition to ECAPA')
     args = p.parse_args()
     try:
         excluded_texts = json.loads(args.exclude_unseen_texts_json)
@@ -985,6 +991,10 @@ def main():
                         **({'typical_p': xtts['typical_p']} if xtts.get('typical_p', 1.) < 1 else {}))
             print("[OK] Clone generated")
 
+        expression_judge = None
+        if args.prosody or args.second_speaker:
+            import voice_expression as expr
+            expression_judge = expr.ExpressionJudge([args.reference], args.prosody, args.second_speaker)
         ref_y, ref_sr  = load_mono(args.reference)
         if reference_interval is not None:
             begin,finish=reference_interval
@@ -1217,8 +1227,15 @@ def main():
 
                 def metrics(path):
                     samples, rate = load_mono(path, target_sr=16000)
-                    return compare_profiles(reference_profile, acoustic_profile(samples, rate),
+                    spectrum = acoustic_profile(samples, rate)
+                    profile = compare_profiles(reference_profile, spectrum,
                         float(enc.cosine(ref_emb, enc.embed(path))))
+                    if expression_judge:
+                        extra = expression_judge.measure(samples, spectrum)
+                        profile['expression'] = extra
+                        profile['unadjusted_score'] = profile['score']
+                        profile['score'] = expr.rank(profile['score'], extra)
+                    return profile
 
                 def measure_fidelity(block):
                     rendered = fit_audio_level(raw, cand, block, xtts, lang, gen_path,
@@ -1278,6 +1295,13 @@ def main():
                 print('  ADOPTED: paired fidelity and ASR/identity guards passed.' if _adopted[0]
                       else '  REJECTED: no finalist passed paired fidelity and ASR/identity guards; '
                            'keeping the tone-fitted effects.')
+                if expression_judge:
+                    definition = audio_search_report['metric_definition']
+                    definition['original_objective'] = definition['objective']
+                    definition['objective'] = 'Extended: apply expression_ranking to original_objective'
+                    audio_search_report['expression_ranking'] = {
+                        'prosody': args.prosody, 'wespeaker': args.second_speaker,
+                        'rule': 'When enabled, mix 35% WeSpeaker, then 22% prosody + 13% full-reference acoustic profile.'}
                 audio_search_report['reference_profile'] = reference_profile
                 audio_search_report['tone_fitted_block'] = tone_block
                 audio_search_report['reference_interval'] = reference_interval
@@ -1802,6 +1826,21 @@ def main():
                           "renders by ear; one ECAPA score does not predict an entire meditation.")
             except Exception as _e:
                 print(f"  [!] Unseen-text identity check skipped ({_e})")
+
+        if expression_judge:
+            comparison = {'reference': os.path.abspath(args.reference),
+                          'model_dir': os.getenv('XTTS_STUDIO_MODEL') or None}
+            for label, path in (('raw', out_raw), ('base', out_clone), ('final', out_opt)):
+                try:
+                    row = expression_judge.evaluate(path)
+                except ValueError as exc:
+                    row = {'invalid': str(exc)}
+                comparison[label] = row
+                print(f"[*] Expression {label}: {expr.line(row)}")
+            expr_path = os.path.splitext(out_opt)[0] + '_expression.json'
+            with open(expr_path, 'w', encoding='utf-8') as fp:
+                json.dump(comparison, fp, indent=2, allow_nan=False, ensure_ascii=False)
+            print(f"[*] Expression report: {expr_path}")
 
         # Saved only now, once the identity figures exist. It used to run before
         # they were computed, so a preset never carried its scores.
